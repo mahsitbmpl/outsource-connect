@@ -4,7 +4,7 @@ import * as net from './net.js';
 import * as cam from './face.js';
 
 const L = window.KioskLogic, OSC = window.OSC;
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,7 +31,8 @@ const S = {
   resultUntil: 0, camFails: 0, audio: null, wake: null, backend: '', lastPunchAt: '',
   // self-repair (v3.1): the loop and the camera are watched; the app restarts itself quietly when needed
   loopAt: 0, lastFaceAt: 0, stallsInRow: 0, needReload: '', tensorBase: 0, hiddenAt: 0, visibleAt: 0, detectBase: 0,
-  diag: { loopStalls: 0, camRestarts: 0, reloadReason: '' }
+  who: null, // v3.2: person recognised in this visit, waiting only for the live-face check
+  diag: { loopStalls: 0, camRestarts: 0, reloadReason: '', punchMs: 0, punches: 0, lastPunchMs: 0 }
 };
 try { const r = JSON.parse(localStorage.getItem('osc.k.reload') || 'null'); if (r) S.diag.reloadReason = r.reason + ' at ' + new Date(r.at + 19800000).toISOString().slice(11, 16); } catch (e) { /* none */ }
 /** Restarts the app (quick: everything is cached on the tablet) and remembers why, for the Tablet page in the console. */
@@ -151,40 +152,68 @@ function handleNetError(e) {
 }
 
 // ---------- recognition loop ----------
-function resetPresence() { S.live.reset(); S.consensus.reset(); S.unknown = 0; S.presenceAt = performance.now(); }
+function resetPresence() { S.live.reset(); S.consensus.reset(); S.unknown = 0; S.who = null; S.presenceAt = performance.now(); }
 
+/*
+ * One round of the face loop (v3.2, faster):
+ *  - the first picture of a new face is used at once (no wasted round);
+ *  - who it is and the live-face check run on the same pictures;
+ *  - a very clear match punches on the first look; a borderline one needs 2 of 3 looks;
+ *  - once the person is known, only the live-face check runs (quicker rounds), then one last look confirms the same face.
+ */
 async function tick() {
   if (S.mode === 'setup' || S.mode === 'loading' || S.mode === 'error') return;
   if (S.mode === 'result') { if (performance.now() < S.resultUntil) return; showScan('look'); }
   if (S.enroll) return enrollTick();
   const f = await cam.closestFace(S.mode === 'idle');
-  if (f) S.lastFaceAt = performance.now();
+  const now = performance.now();
+  if (f) S.lastFaceAt = now;
   const minRatio = (S.config ? S.config.minFacePct : 16) / 100;
   if (!f || f.widthRatio < minRatio * 0.6) {
-    if (S.mode === 'scan') { if (!S.lostAt) S.lostAt = performance.now(); if (performance.now() - S.lostAt > 1500) showIdle(); }
+    if (S.mode === 'scan') { if (!S.lostAt) S.lostAt = now; if (now - S.lostAt > 1500) showIdle(); }
     return;
   }
   S.lostAt = 0;
-  if (S.mode !== 'scan') { showScan('look'); resetPresence(); return; } // next round looks again with the full detector
+  if (S.mode !== 'scan') { showScan('look'); resetPresence(); } // and carry on with this same picture
   if (f.widthRatio < minRatio) { showScan('closer'); return; }
   const cfg = S.config || {};
-  if (cfg.liveness && !S.live.passed()) {
-    S.live.feed({ ear: f.ear, yaw: f.yaw }, performance.now());
-    if (!S.live.passed()) { showScan(performance.now() - S.presenceAt > 6000 ? 'blinkMore' : 'blink'); return; }
-  }
   if (!S.gallery.length) { showScan('look'); return; }
-  const desc = await cam.describe(f);
-  const m = L.bestMatch(desc, S.gallery, cfg.threshold || 0.45, cfg.margin || 0.06);
-  if (m.ok && (S.cooldown[m.staffId] || 0) > performance.now()) return; // just punched: ignore quietly
-  const winner = S.consensus.push(m.ok ? m.staffId : null);
-  if (winner) return punch(winner, m);
-  if (!m.ok && ++S.unknown >= 6) { S.unknown = 0; S.consensus.reset(); notRecognised(m); }
+  const thr = cfg.threshold || 0.45, margin = cfg.margin || 0.06;
+  if (cfg.liveness) S.live.feed({ ear: f.ear, yaw: f.yaw }, now);
+  // 1. who is it?
+  if (!S.who) {
+    const desc = await cam.describe(f);
+    const m = L.bestMatch(desc, S.gallery, thr, margin);
+    if (m.ok && (S.cooldown[m.staffId] || 0) > performance.now()) return; // just punched: ignore quietly
+    const winner = S.consensus.push(m.ok ? m.staffId : null, L.isStrong(m, thr, cfg.strongGap));
+    if (!winner) {
+      if (!m.ok && ++S.unknown >= 6) { S.unknown = 0; S.consensus.reset(); notRecognised(m); }
+      return;
+    }
+    S.who = { staffId: winner, m, at: now, liveBefore: !cfg.liveness || !!S.live.passed() };
+  }
+  // 2. live-face check (only when switched on in Settings)
+  if (cfg.liveness && !S.live.passed()) {
+    showScan(now - S.presenceAt > 6000 ? 'blinkMore' : 'blink');
+    if (now - S.who.at > 15000) resetPresence(); // start again
+    return;
+  }
+  // 3. the check passed after the person was recognised: one last look must still be the same person
+  let m = S.who.m;
+  if (!S.who.liveBefore) {
+    const m2 = L.bestMatch(await cam.describe(f), S.gallery, thr, margin);
+    if (!m2.ok || m2.staffId !== S.who.staffId) { resetPresence(); return; }
+    m = m2;
+  }
+  return punch(S.who.staffId, m);
 }
 
 async function punch(staffId, m) {
   const p = S.byId[staffId], cfg = S.config;
   const now = Math.round(net.serverNow());
   const d = L.decideType(S.last[staffId], now, cfg.dupWindowMin, cfg.newInAfterHours);
+  const took = performance.now() - S.presenceAt; // face seen -> punch, for the Tablet page
+  S.diag.lastPunchMs = Math.round(took); S.diag.punches++; S.diag.punchMs = Math.round(S.diag.punchMs ? S.diag.punchMs * 0.8 + took * 0.2 : took);
   S.cooldown[staffId] = performance.now() + 15000;
   resetPresence();
   const timeOf = (ms) => { const x = new Date(ms + 19800000); return OSC.fmtTime12(x.getUTCHours(), x.getUTCMinutes()); };
@@ -306,7 +335,7 @@ async function heartbeat() {
     await net.call('kiosk.heartbeat', { battery, charging, queueSize: await queue.count(), cameraOk: cam.cameraOk(), appVersion: VERSION, backend: S.backend,
       lastPunchAt: S.lastPunchAt, userAgent: navigator.userAgent.slice(0, 180),
       diag: { uptimeMin: performance.now() / 60000, loopStalls: S.diag.loopStalls, camRestarts: S.diag.camRestarts, reloadReason: S.diag.reloadReason, recogMs: cam.stats.recogMs,
-        detectMs: cam.stats.detectMs, tensors: cam.tensors(), faces: S.gallery.length, camRes: cam.stats.camRes, lastLoopSec: S.loopAt ? (performance.now() - S.loopAt) / 1000 : null } });
+        detectMs: cam.stats.detectMs, tensors: cam.tensors(), faces: S.gallery.length, camRes: cam.stats.camRes, punchMs: S.diag.punchMs, lastPunchMs: S.diag.lastPunchMs, punches: S.diag.punches, liveness: !!(S.config && S.config.liveness), lastLoopSec: S.loopAt ? (performance.now() - S.loopAt) / 1000 : null } });
   } catch (e) { handleNetError(e); }
 }
 async function watchdog() {
@@ -405,7 +434,7 @@ async function start() {
       continue;
     }
     S.stallsInRow = 0;
-    const wait = S.mode === 'idle' ? 450 : 40;
+    const wait = S.mode === 'idle' ? 200 : 30; // v3.2: looks for a face 5 times a second while waiting
     await sleep(Math.max(10, wait - (performance.now() - t0)));
   }
 }

@@ -74,7 +74,7 @@ async def main():
         assert await pg.locator('.usel').count() == 0
 
         # ---- speed: close the browser tab, slow server (2.5 s a request), open again: remembered pages draw at once ----
-        await pg.evaluate("localStorage.setItem('osc.rc.wroteAt', String(Date.now() - 3600000))")  # last save an hour ago (normal next visit)
+        await pg.evaluate("localStorage.setItem('osc.rc.wrote', JSON.stringify({ at: Date.now() - 3600000, pages: ['*'] }))")  # last save an hour ago (normal next visit; v6.2 key)
         await pg.close(); SLOW['ms'] = 2500
         pg2 = await ctx.new_page(); pg2.on('pageerror', lambda e: errors.append(str(e)))
         t0 = time.time(); await pg2.goto(BASE + '/console/#/exceptions'); await pg2.wait_for_selector('.xc, .empty', timeout=15000)

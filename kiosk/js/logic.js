@@ -32,18 +32,29 @@ var KioskLogic = (function () {
     return r;
   }
 
-  /** Same person must win `need` of the last `of` recognitions before a punch is made. */
+  /**
+   * Same person must win `need` of the last `of` recognitions before a punch is made.
+   * v3.2: a very clear match (`strong`) is accepted on the first look.
+   */
   function Consensus(need, of) {
     var hist = [];
     return {
-      push: function (staffId) {
+      push: function (staffId, strong) {
         hist.push(staffId); if (hist.length > of) hist.shift();
         if (!staffId) return null;
+        if (strong) return staffId;
         var n = hist.filter(function (x) { return x === staffId; }).length;
         return n >= need ? staffId : null;
       },
       reset: function () { hist = []; }
     };
+  }
+
+  /** A match so clear that one look is enough: inside the threshold by at least `gap` (default 0.08; 0 = never, always look twice). */
+  function isStrong(m, threshold, gap) {
+    if (gap == null) gap = 0.08;
+    if (!m || !m.ok || m.distance == null || !(gap > 0)) return false;
+    return m.distance <= threshold - gap;
   }
 
   /**
@@ -78,28 +89,38 @@ var KioskLogic = (function () {
   function centre(ps) { var x = 0, y = 0; ps.forEach(function (p) { x += p.x; y += p.y; }); return { x: x / ps.length, y: y / ps.length }; }
 
   /**
-   * Liveness check: passes on a blink (eyes open -> closed -> open within 1 s)
-   * or on a small head turn (yaw moves 0.18 from where it started). A printed photo does neither.
+   * Live-face check (v3.2, adapts to each person): passes on a blink or a small head turn. A printed photo does neither.
+   * - The open-eye level is learnt from this person's own frames (small eyes and glasses work too).
+   * - A blink = eyes drop below 78% of that level, then reopen above 90% within 1.2 s. One closed frame is enough,
+   *   because the tablet looks only a few times a second and a blink is shorter than that.
+   * - A head turn = yaw moves 0.12 from where it started.
    */
   function Liveness(opts) {
     opts = opts || {};
-    var closeT = opts.closeEar || 0.2, openT = opts.openEar || 0.25, turnT = opts.turn || 0.18;
-    var state = 'wait-open', closedAt = 0, baseYaw = null, passed = null;
+    var closeF = opts.closeFactor || 0.78, openF = opts.openFactor || 0.9, turnT = opts.turn || 0.12, maxMs = opts.maxBlinkMs || 1200;
+    var base = null, closedAt = 0, needOpen = false, baseYaw = null, passed = null;
     return {
       feed: function (p, tMs) {
         if (passed) return passed;
-        if (baseYaw === null) baseYaw = p.yaw;
-        if (Math.abs(p.yaw - baseYaw) >= turnT) { passed = 'turn'; return passed; }
-        if (state === 'wait-open' && p.ear > openT) state = 'open';
-        else if (state === 'open' && p.ear < closeT) { state = 'closed'; closedAt = tMs; }
-        else if (state === 'closed') {
-          if (p.ear > openT && tMs - closedAt <= 1000) { passed = 'blink'; return passed; }
-          if (tMs - closedAt > 1000) state = p.ear > openT ? 'open' : 'wait-open';
+        if (!p || !isFinite(p.ear)) return null;
+        if (baseYaw === null && isFinite(p.yaw)) baseYaw = p.yaw;
+        if (isFinite(p.yaw) && Math.abs(p.yaw - baseYaw) >= turnT) { passed = 'turn'; return passed; }
+        if (base === null) { base = p.ear; return null; }
+        if (closedAt) {
+          if (p.ear >= base * openF) {
+            if (tMs - closedAt <= maxMs) { passed = 'blink'; return passed; }
+            closedAt = 0; // eyes were closed too long: not a blink
+          } else if (tMs - closedAt > maxMs) { closedAt = 0; needOpen = true; }
+          return null;
         }
+        if (!needOpen && p.ear < base * closeF) { closedAt = tMs; return null; }
+        if (p.ear >= base * openF) needOpen = false;
+        // learn the open-eye level from open-looking frames (rises quickly, falls slowly)
+        if (p.ear >= base * closeF) base = p.ear > base ? base * 0.5 + p.ear * 0.5 : base * 0.9 + p.ear * 0.1;
         return null;
       },
       passed: function () { return passed; },
-      reset: function () { state = 'wait-open'; baseYaw = null; passed = null; }
+      reset: function () { base = null; closedAt = 0; needOpen = false; baseYaw = null; passed = null; }
     };
   }
 
@@ -163,7 +184,7 @@ var KioskLogic = (function () {
   }
 
   return {
-    dist: dist, bestMatch: bestMatch, Consensus: Consensus, decideType: decideType, ear: ear, pose: pose, Liveness: Liveness,
+    dist: dist, bestMatch: bestMatch, Consensus: Consensus, isStrong: isStrong, decideType: decideType, ear: ear, pose: pose, Liveness: Liveness,
     toGrey: toGrey, brightness: brightness, sharpness: sharpness, enrollProblem: enrollProblem, samplesConsistent: samplesConsistent,
     uuid: uuid, round4: round4, packDescriptor: packDescriptor, parseSetupCode: parseSetupCode, elapsedText: elapsedText
   };

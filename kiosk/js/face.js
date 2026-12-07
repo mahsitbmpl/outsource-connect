@@ -81,10 +81,12 @@ export function resumeVideo() { if (video && video.paused) return video.play().c
  * Finds faces and returns only the closest one (largest box), with landmarks and pose.
  * Faces of people waiting behind are smaller and are ignored.
  */
-export const testHooks = { hang: false }; // automated test only: simulates a detection call that never finishes
+// automated tests only: `hang` simulates a detection call that never finishes; `face`/`desc` stand in for a person in front of the camera
+export const testHooks = { hang: false, face: null, desc: null };
 export async function closestFace(quick) {
   if (!video || video.readyState < 2 || video.paused) return null;
   if (testHooks.hang) return new Promise(() => {});
+  if (testHooks.face) { const tf = typeof testHooks.face === 'function' ? testHooks.face() : testHooks.face; if (tf !== undefined) return tf; }
   const t0 = performance.now();
   const all = await faceapi.detectAllFaces(video, quick ? detIdle : detScan).withFaceLandmarks();
   stats.detectMs = ema(stats.detectMs, performance.now() - t0);
@@ -97,6 +99,7 @@ export async function closestFace(quick) {
 
 /** 128-number face descriptor of the aligned face. */
 export async function describe(face) {
+  if (testHooks.desc) return testHooks.desc;
   const t0 = performance.now();
   const crops = await faceapi.extractFaces(video, [face.raw.alignedRect]);
   const d = await faceapi.computeFaceDescriptor(crops[0]);
