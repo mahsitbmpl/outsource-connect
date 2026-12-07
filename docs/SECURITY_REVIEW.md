@@ -47,3 +47,7 @@
 3. Give Admin rights to one person only (plus one backup). Use Ops manager accounts for daily work.
 4. Do not install other Apps Script add-ons in this Sheet.
 5. After any staff change in IT, change the Admin password and the Google account password.
+
+## v6.2 note (07-Dec-2026)
+- Remembered console pages (browser storage) now stay after the session expires, so the next sign-in shows them at once. They are removed on **Sign out**, and when a different user signs in on that computer. A new sign-in is still needed before any data is fetched or changed. **Shared PCs: always use Sign out.**
+- The kiosk test hooks (`testHooks.face/desc/hang`) are only reachable from the page's own script context. They cannot be set over the network and do not change what the server accepts. Every punch is still signed by the tablet's secret and saved with its photo.

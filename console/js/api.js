@@ -1,8 +1,10 @@
 /* API client for the Apps Script web app.
- * Speed (v6.1):
+ * Speed (v6.1, v6.2):
  *  - reads asked for at about the same time travel together in ONE request ("batch"), so Google's start-up wait is paid once;
- *  - pages you have opened are remembered in this browser (also after closing it) and drawn at once, then refreshed quietly;
- *  - after you save something, remembered pages wait up to 2.5 s for fresh data so you never see the old state of your own change.
+ *  - pages you have opened are remembered in this browser (also after closing it, and after the session expires) and drawn
+ *    at once, then refreshed quietly. They are forgotten on Sign out, or when a different user signs in;
+ *  - after you save something, only the pages that save can change wait (up to 2.5 s) for fresh data;
+ *  - background loading (prefetch) travels in its own small requests, side by side, and never holds up the page on screen.
  */
 const KEY = 'osc.session';
 
@@ -40,11 +42,28 @@ async function post(body) {
 function toError(action, e) {
   const err = new ApiError(e.code, e.message, e.fields);
   if (action !== 'auth.login' && action !== 'auth.changePassword') {
-    if (err.code === 'AUTH') { session.clear(); clearRemembered(); onAuthLost(err); }
+    // v6.2: an expired session keeps the remembered pages (Sign out, or another user signing in, clears them)
+    if (err.code === 'AUTH') { session.clear(); onAuthLost(err); }
     if (err.code === 'MUST_CHANGE_PASSWORD') onAuthLost(err);
   }
   return err;
 }
+
+// actions that only look or download: they change nothing, so no page needs refreshing after them
+const NO_CHANGE = ['ping', 'auth.login', 'auth.me', 'auth.logout', 'auth.changePassword', 'meta.bootstrap', 'system.health', 'system.integrity', 'system.speed',
+  'jobs.status', 'email.log', 'email.preview', 'face.enrollStatus', 'month.whatIfRules', 'month.file', 'month.compare', 'rules.preview', 'punches.photo'];
+// v6.2: which remembered pages a save can change ("x." = every page starting with x.). Anything not listed: all pages.
+const AFFECTS = [
+  [/^(staff|face)\./, ['staff.', 'face.', 'home.summary', 'dashboard', 'duties.list', 'exceptions.list', 'month.', 'punches.', 'unrecognised.list']],
+  [/^(companies|rates)\./, ['companies.', 'staff.', 'home.summary', 'dashboard', 'month.']],
+  [/^(decide|fix|exceptions|penalties|deductions|duties)\./, ['exceptions.list', 'duties.list', 'decide.list', 'penalties.list', 'deductions.list', 'dashboard', 'month.', 'punches.', 'unrecognised.list']],
+  [/^unrecognised\./, ['unrecognised.list', 'dashboard', 'punches.', 'exceptions.list']],
+  [/^month\./, ['month.', 'dashboard']],
+  [/^devices\./, ['devices.list', 'dashboard']],
+  [/^users\./, ['users.']]
+];
+export function affectedBy(action) { const a = AFFECTS.find(([re]) => re.test(action)); return a ? a[1] : ['*']; }
+function touches(list, readAction) { return list.indexOf('*') >= 0 || list.some((p) => (p.endsWith('.') ? readAction.indexOf(p) === 0 : readAction === p)); }
 
 /** One action, sent on its own (used for every save). */
 export async function api(action, data) {
@@ -52,7 +71,7 @@ export async function api(action, data) {
   const t0 = performance.now();
   const body = await post({ action, data: data || {}, token: s ? s.token : undefined });
   timing.last = { action, totalMs: Math.round(performance.now() - t0), serverMs: body.ms || 0, cached: !!body.cached };
-  if (body.ok && READS.indexOf(action) < 0 && action !== 'meta.bootstrap') markAllStale(); // something was saved
+  if (body.ok && READS.indexOf(action) < 0 && NO_CHANGE.indexOf(action) < 0) markStale(affectedBy(action)); // something was saved
   if (body.ok) return body.data;
   throw toError(action, body.error);
 }
@@ -69,38 +88,49 @@ function read(action, data) {
     else if (!timer) timer = setTimeout(sendWaiting, 15);
   });
 }
-async function sendWaiting() {
+function sendWaiting() {
   clearTimeout(timer); timer = null;
   const list = waiting; waiting = [];
   if (!list.length) return;
   if (list.length === 1) { const x = list[0]; api(x.action, x.data).then(x.resolve, x.reject); return; }
+  sendBatch(list);
+}
+async function sendBatch(list, quiet) {
   const s = session.get(), t0 = performance.now();
   try {
     const body = await post({ action: 'batch', items: list.map((x) => ({ action: x.action, data: x.data })), token: s ? s.token : undefined });
-    timing.last = { action: list.length + ' pages together', totalMs: Math.round(performance.now() - t0), serverMs: body.ms || 0 };
+    if (!quiet) timing.last = { action: list.length + ' pages together', totalMs: Math.round(performance.now() - t0), serverMs: body.ms || 0 };
     if (!body.ok) { const err = toError('batch', body.error); list.forEach((x) => x.reject(err)); return; }
     list.forEach((x, i) => { const r = body.data[i]; if (r && r.ok) x.resolve(r.data); else x.reject(toError(x.action, (r && r.error) || { code: 'INTERNAL', message: 'No answer' })); });
   } catch (e) { list.forEach((x) => x.reject(e)); }
 }
+/** Empty filters are left out, so "no filter" is the same remembered page however a screen writes it. */
+function tidy(data) {
+  const o = {};
+  Object.keys(data || {}).sort().forEach((k) => { const v = data[k]; if (v !== '' && v != null) o[k] = v; });
+  return o;
+}
 
 // ---------- remembered page data (memory + this browser's storage) ----------
-const STORE = 'osc.rc:', INDEX = 'osc.rc.index', WROTE = 'osc.rc.wroteAt', BUDGET = 3500000;
+const STORE = 'osc.rc:', INDEX = 'osc.rc.index', WROTE = 'osc.rc.wrote', OWNER = 'osc.rc.owner', BUDGET = 3500000;
 const memo = new Map(), inflight = new Map();
 let onStale = () => {};
 export function setStaleHandler(fn) { onStale = fn; }
 function who() { const s = session.get(); return s && s.user ? s.user.username : ''; }
-function wroteAt() { try { return Number(localStorage.getItem(WROTE) || 0); } catch (e) { return 0; } }
-function markAllStale() {
-  memo.forEach((v) => { v.stale = true; });
-  try { localStorage.setItem(WROTE, String(Date.now())); } catch (e) { /* ignore */ }
+const actionOf = (key) => key.split(' ')[1] || '';
+function lastSave() { try { return JSON.parse(localStorage.getItem(WROTE) || 'null') || { at: 0, pages: [] }; } catch (e) { return { at: 0, pages: [] }; } }
+function markStale(pages) {
+  memo.forEach((v, k) => { if (touches(pages, actionOf(k))) v.stale = true; });
+  try { localStorage.setItem(WROTE, JSON.stringify({ at: Date.now(), pages })); } catch (e) { /* ignore */ }
 }
 function stored(key) {
   try {
     const raw = localStorage.getItem(STORE + key); if (!raw) return null;
     const v = JSON.parse(raw);
-    // older than a save made in the last minute (e.g. save, then page reload), or older than 12 hours: wait briefly for fresh data
-    const w = wroteAt();
-    v.stale = (v.at < w && Date.now() - w < 60000) || Date.now() - v.at > 12 * 3600000;
+    // changed by a save in the last minute (e.g. save, then page reload): wait briefly for fresh data
+    const w = lastSave();
+    v.stale = v.at < w.at && Date.now() - w.at < 60000 && touches(w.pages || ['*'], actionOf(key));
+    v.old = Date.now() - v.at > 12 * 3600000; // from yesterday: wait a little for fresh data, then show it anyway
     return v;
   } catch (e) { return null; }
 }
@@ -120,33 +150,74 @@ function keep(key, data) {
 }
 export function clearRemembered() {
   memo.clear();
-  try { JSON.parse(localStorage.getItem(INDEX) || '[]').forEach((k) => localStorage.removeItem(STORE + k)); localStorage.removeItem(INDEX); } catch (e) { /* ignore */ }
+  try { JSON.parse(localStorage.getItem(INDEX) || '[]').forEach((k) => localStorage.removeItem(STORE + k)); localStorage.removeItem(INDEX); localStorage.removeItem(OWNER); } catch (e) { /* ignore */ }
 }
+/** After a successful sign-in: forget another user's remembered pages on this computer. */
+export function rememberOwner(username) {
+  try { const o = localStorage.getItem(OWNER); if (o && o !== username) clearRemembered(); localStorage.setItem(OWNER, username); } catch (e) { /* ignore */ }
+}
+/** Puts an answer that came with another reply (e.g. the dashboard sent with sign-in) into the remembered pages. */
+export function seed(action, data, value) { keep(who() + ' ' + action + ' ' + JSON.stringify(tidy(data)), value); }
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function apiFast(action, data) {
-  const key = who() + ' ' + action + ' ' + JSON.stringify(data || {});
-  const hit = memo.get(key) || stored(key);
-  // the same page already on its way (e.g. clicked while the background loading runs): share that request
+function fetchFresh(key, action, data, hit, send) {
   let fresh = inflight.get(key);
-  if (!fresh) {
-    fresh = read(action, data).then((d) => {
-      const changed = !hit || JSON.stringify(hit.data) !== JSON.stringify(d);
-      keep(key, d);
-      if (hit && changed && !hit.waited) onStale(action);
-      return d;
-    }).finally(() => inflight.delete(key));
-    inflight.set(key, fresh);
-  }
+  if (fresh) return fresh;
+  fresh = send(action, data).then((d) => {
+    const changed = !hit || JSON.stringify(hit.data) !== JSON.stringify(d);
+    keep(key, d);
+    if (hit && changed && !hit.waited) onStale(action);
+    return d;
+  }).finally(() => inflight.delete(key));
+  inflight.set(key, fresh);
+  return fresh;
+}
+/** A Refresh button: the next opening of these pages waits for the server (no remembered answer). */
+export function forceFresh(actions) {
+  memo.forEach((v, k) => { if (actions.indexOf(actionOf(k)) >= 0) v.force = true; });
+  try { JSON.parse(localStorage.getItem(INDEX) || '[]').forEach((k) => { if (actions.indexOf(actionOf(k)) >= 0) localStorage.removeItem(STORE + k); }); } catch (e) { /* ignore */ }
+}
+export async function apiFast(action, data) {
+  data = tidy(data);
+  const key = who() + ' ' + action + ' ' + JSON.stringify(data);
+  let hit = memo.get(key) || stored(key);
+  if (hit && hit.force) { memo.delete(key); hit = null; }
+  // loaded in the last 20 seconds (e.g. by the background loading, or with the sign-in): use it, no new request
+  if (hit && !hit.stale && !hit.old && Date.now() - hit.at < 20000) return hit.data;
+  // the same page already on its way (e.g. clicked while the background loading runs): share that request
+  const fresh = fetchFresh(key, action, data, hit, read);
   if (!hit) return fresh;
   fresh.catch(() => {});
-  if (!hit.stale) return hit.data;
-  // after a save (or a day later): wait a moment for the fresh answer, otherwise show the old one and update when it arrives
+  if (!hit.stale && !hit.old) return hit.data;
+  // after a save that changes this page (or data from yesterday): wait a moment for the fresh answer, otherwise show the old one and update when it arrives
   hit.waited = true;
-  const r = await Promise.race([fresh.then((d) => ({ d }), () => null), sleep(2500).then(() => null)]);
+  const r = await Promise.race([fresh.then((d) => ({ d }), () => null), sleep(hit.stale ? 2500 : 1200).then(() => null)]);
   hit.waited = false;
   if (r) return r.d;
   fresh.then(() => onStale(action)).catch(() => {});
   return hit.data;
 }
-/** Loads common pages in the background after sign-in (all in one request), so the first click is quick too. */
-export function prefetch(list) { list.forEach(([a, d]) => { apiFast(a, d).catch(() => {}); }); }
+/**
+ * Loads pages in the background (after the page on screen is drawn) so the next click is instant.
+ * v6.2: sent in small groups side by side (Google answers each group in parallel), never mixed with the page on screen.
+ */
+export function prefetch(list, groupSize) {
+  const todo = [];
+  list.forEach(([a, d]) => {
+    const data = tidy(d), key = who() + ' ' + a + ' ' + JSON.stringify(data);
+    if (inflight.has(key)) return;
+    const m = memo.get(key);
+    if (m && !m.stale && Date.now() - m.at < 60000) return; // just loaded
+    const hit = m || stored(key);
+    let resolve, reject;
+    const p = new Promise((res, rej) => { resolve = res; reject = rej; });
+    fetchFresh(key, a, data, hit, () => p).catch(() => {});
+    todo.push({ action: a, data, resolve, reject });
+  });
+  const n = groupSize || 4;
+  for (let i = 0; i < todo.length; i += n) {
+    const g = todo.slice(i, i + n);
+    if (g.length === 1) api(g[0].action, g[0].data).then(g[0].resolve, g[0].reject);
+    else sendBatch(g, true);
+  }
+}

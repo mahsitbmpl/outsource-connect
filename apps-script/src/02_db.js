@@ -76,9 +76,13 @@ var Db = (function () {
   /* Data version: changes after every save, so remembered answers (RESULT_CACHE in 16_speed.js) are never served stale.
    * Tables that change all the time but do not affect the console pages are left out. */
   var QUIET_TABLES = ['Sessions', 'LoginLog', 'Heartbeats', 'EmailLog', 'JobLog', 'Devices'];
+  /* v6.2: what the tablet sends in (punches, the per-person last punch, unrecognised faces) changes only INTAKE_VER,
+   * so a punch no longer throws away every remembered page: only pages that show raw punches are recomputed
+   * (see Speed.INTAKE_READERS). Duties change only when the 5-minute job processes the punches (that changes DATA_VER). */
+  var INTAKE_TABLES = /^(Punches_\d{4}|StaffState|UnrecognisedFaces)$/;
   function touch(table) {
     if (QUIET_TABLES.indexOf(table) >= 0) return;
-    try { CacheService.getScriptCache().put('DATA_VER', String(Date.now()) + Math.random().toString(36).slice(2, 6), 21600); } catch (e) { /* cache unavailable: answers are just not remembered */ }
+    try { CacheService.getScriptCache().put(INTAKE_TABLES.test(table) ? 'INTAKE_VER' : 'DATA_VER', String(Date.now()) + Math.random().toString(36).slice(2, 6), 21600); } catch (e) { /* cache unavailable: answers are just not remembered */ }
   }
   function invalidate(table) {
     delete memo[table];

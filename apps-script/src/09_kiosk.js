@@ -80,8 +80,8 @@ var Devices = (function () {
     if (h.diag && typeof h.diag === 'object') {
       // kiosk 3.1 diagnostics: loop restarts, camera restarts, reloads, recognition speed (shown on the Tablet page)
       var keep = {};
-      ['uptimeMin', 'loopStalls', 'camRestarts', 'reloadReason', 'recogMs', 'detectMs', 'tensors', 'faces', 'camRes', 'lastLoopSec', 'reloads'].forEach(function (k) {
-        if (h.diag[k] != null) keep[k] = typeof h.diag[k] === 'number' ? Math.round(h.diag[k] * 10) / 10 : OSC.cleanText(String(h.diag[k]), 60);
+      ['uptimeMin', 'loopStalls', 'camRestarts', 'reloadReason', 'recogMs', 'detectMs', 'tensors', 'faces', 'camRes', 'lastLoopSec', 'reloads', 'punchMs', 'lastPunchMs', 'punches', 'liveness'].forEach(function (k) {
+        if (h.diag[k] != null) keep[k] = typeof h.diag[k] === 'number' ? Math.round(h.diag[k] * 10) / 10 : typeof h.diag[k] === 'boolean' ? h.diag[k] : OSC.cleanText(String(h.diag[k]), 60);
       });
       patch.diag = keep;
     }
@@ -102,7 +102,7 @@ var Kiosk = (function () {
   function config() {
     return {
       orgName: Settings.str('orgName'), languages: Settings.list('kioskLanguages'), threshold: Settings.num('faceMatchThreshold'),
-      margin: Settings.num('faceMatchMargin'), liveness: Settings.bool('livenessEnabled'), dupWindowMin: Settings.int('duplicateWindowMin'),
+      margin: Settings.num('faceMatchMargin'), strongGap: Settings.num('faceStrongGap'), liveness: Settings.bool('livenessEnabled'), dupWindowMin: Settings.int('duplicateWindowMin'),
       newInAfterHours: Settings.int('kioskNewInAfterHours'), minFacePct: Settings.int('kioskMinFacePct'), reloadTime: Settings.str('kioskReloadTime'),
       minAppVersion: KIOSK_APP_MIN
     };
@@ -167,8 +167,14 @@ var Kiosk = (function () {
       if (!isFinite(atMs) || ['IN', 'OUT'].indexOf(p.type) < 0 || !s) { r.done = true; r.status = 'Rejected'; r.reason = 'bad data'; return; }
       var at = OSC.nowISTString(atMs), year = at.slice(0, 4);
       if (seenPunch(year, r.punchId)) { r.done = true; r.status = 'Exists'; return; }
+      // v6.2: the photo goes to Drive BEFORE taking the lock (Drive can take a second; console saves must not wait behind the tablet)
+      var photoId = savePhoto('PHOTOS', p.photo, at.slice(0, 10) + '_' + s.staffId + '_' + p.type + '_' + r.punchId.slice(0, 8), at.slice(0, 7));
       withLock(function () {
-        if (seenPunch(year, r.punchId)) { r.status = 'Exists'; r.done = true; return; }
+        if (seenPunch(year, r.punchId)) {
+          r.status = 'Exists'; r.done = true;
+          if (photoId) { try { DriveApp.getFileById(photoId).setTrashed(true); } catch (e) { /* ignore */ } }
+          return;
+        }
         var t = punchTable(year);
         if (!Db.ss().getSheetByName(t)) Db.ensureTable(t);
         var notes = [], nowMs = Clock.nowMs();
@@ -176,7 +182,6 @@ var Kiosk = (function () {
         if (nowMs - atMs > 7 * 86400000) notes.push('uploaded more than 7 days late');
         var st = Db.find('StaffState', s.staffId), status = 'Accepted';
         if (st && st.lastAt && Math.abs(atMs - Date.parse(st.lastAt)) < Settings.int('duplicateWindowMin') * 60000 && st.lastType === p.type) status = 'Duplicate';
-        var photoId = savePhoto('PHOTOS', p.photo, at.slice(0, 10) + '_' + s.staffId + '_' + p.type + '_' + r.punchId.slice(0, 8), at.slice(0, 7));
         Db.append(t, { punchId: r.punchId, staffId: s.staffId, type: p.type, at: at, deviceTime: isFinite(p.deviceTime) ? OSC.nowISTString(Number(p.deviceTime)) : '',
           receivedAt: Clock.now(), deviceId: dev.deviceId, distance: isFinite(p.distance) ? Number(p.distance) : '', liveness: OSC.cleanText(p.liveness, 10),
           offline: !!p.offline, status: status, photoFileId: photoId, note: notes.join('; ') });

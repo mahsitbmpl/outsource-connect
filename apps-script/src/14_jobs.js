@@ -179,6 +179,9 @@ function processPunchesJob() {
   try { DutyEngine.processNew(); } catch (e) { console.error('processNew failed: ' + (e && e.stack || e)); }
   Db.reset();
   var ran = Jobs.tick(t0);
+  // v6.2: prepare again the pages people opened recently, so the next click is instant. Small time budget, and skipped
+  // when today's automatic run time is already past half of Google's daily allowance.
+  try { if (Health.runtimeToday() < RUNTIME_LIMIT_MIN * 60000 * 0.5) Speed.warm(8000); } catch (e) { console.error('warm failed: ' + e); }
   try { Health.addRuntime(Date.now() - t0); } catch (e) { /* ignore */ }
   return ran;
 }

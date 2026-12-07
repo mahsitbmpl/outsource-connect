@@ -1,5 +1,5 @@
 /* Phase 5: Month-end pack (bills, Excel pack, PDF, lock/unlock), Compare & what-if, Automation & emails (Admin). */
-import { api, apiFast } from './api.js';
+import { api, apiFast, forceFresh } from './api.js';
 import { esc, icon, toast, dialog, field, formData, skeleton, emptyState, setTitle, setBusy, $, $$ } from './ui.js';
 import { state, isAdmin, today } from './state.js';
 
@@ -25,14 +25,14 @@ export async function monthView(c) {
   curMonth = curMonth || BILL.prevMonth(today().slice(0, 7));
   setTitle('Month-end pack', OSC.fmtMonth(curMonth));
   c.innerHTML = skeleton(8);
-  const [st, bills] = await Promise.all([api('month.status', { month: curMonth }), apiFast('month.bills', { month: curMonth })]);
+  const [st, bills] = await Promise.all([apiFast('month.status', { month: curMonth }), apiFast('month.bills', { month: curMonth })]);
   c.innerHTML = `<div class="row">${monthPicker(curMonth)}<span class="sp"></span><a class="btn ghost" href="#/compare">${icon('scale')}Compare & what-if</a>
       <button class="btn ghost" id="mRefresh">${icon('refresh-cw')}Refresh</button></div>
     ${st.monthOver ? '' : `<div class="note warn">${icon('clock')}<span>${esc(st.label)} is not over yet. You can check the draft bill now; locking opens on the 1st of next month.</span></div>`}
     <div id="mDepts" style="display:grid;gap:16px"></div>
     <div class="card"><h2>${icon('file-text')}Final bills for ${esc(st.label)}</h2><div id="mBills"></div></div>`;
   $('#mSel').onchange = (e) => { curMonth = e.target.value; monthView(c); };
-  $('#mRefresh').onclick = () => monthView(c);
+  $('#mRefresh').onclick = () => { forceFresh(['month.status', 'month.bills', 'month.preview']); monthView(c); };
   $('#mDepts').innerHTML = st.departments.map((d) => deptCard(d, st)).join('');
   $('#mBills').innerHTML = bills.length ? `<div class="tablebox" style="border:0"><table class="t"><thead><tr><th>Bill No</th><th>Department</th><th>Company</th><th class="n">Duties</th><th class="n">Penalties</th><th class="n">Net payable</th><th>Status</th><th>Locked</th></tr></thead><tbody>
       ${bills.map((b) => `<tr><td class="nw"><b>${esc(b.billNo)}</b></td><td>${esc(b.deptCode)}</td><td>${esc(b.companyName)}</td><td class="n tnum">${BILL.r3(b.duties).toFixed(3)}</td><td class="n tnum">${rs(b.penalties)}</td><td class="n tnum"><b>${rs(b.payable)}</b></td>

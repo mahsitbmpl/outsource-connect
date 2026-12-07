@@ -7,7 +7,7 @@
 var ROUTES = {
   // action: [roles allowed ('*' = no sign-in needed), handler(user, data)]
   'ping': ['*', function () { return { app: APP.name, version: APP.version }; }],
-  'auth.login': ['*', function (u, d) { return Auth.login(d.username, d.password, d.userAgent); }],
+  'auth.login': ['*', function (u, d) { return withFirstPage(Auth.login(d.username, d.password, d.userAgent)); }],
   'auth.me': ['ANY', function (u) { return { user: { username: u.username, fullName: u.fullName, role: u.role, mustChange: u.mustChange } }; }],
   'auth.logout': ['ANY', function (u) { return Auth.logout(u); }],
   'auth.changePassword': ['ANY', function (u, d) { return Auth.changePassword(u, d.oldPassword, d.newPassword); }],
@@ -17,7 +17,7 @@ var ROUTES = {
       user: { username: u.username, fullName: u.fullName, role: u.role },
       app: { name: APP.name, version: APP.version, footer: Settings.str('footerText'), orgName: Settings.str('orgName') },
       titles: Settings.list('titles'), designations: Settings.list('designations'),
-      departments: Departments.list(), companies: Companies.list(), today: Clock.today(),
+      departments: Departments.list(), companies: Companies.list(), today: Clock.today(), menu: { parallelRun: Settings.bool('showParallelRun') },
       summary: { staff: Staff.stats(), departments: Departments.list(), companies: Companies.list().length }
     };
   }],
@@ -66,6 +66,20 @@ function handle(body) {
   if (route[0] === '*') return route[1](null, data);
   if (route[0] === 'DEVICE') { var dev = Devices.verify(req); return route[1](dev, Devices.payload(req)); }
   return runAs(Auth.check(req.token), req.action, data);
+}
+/**
+ * v6.2: sign-in answers with the start-up data and the dashboard too, so the console needs one trip to Google instead of three.
+ * If anything here fails, sign-in still succeeds and the console asks for them separately.
+ */
+function withFirstPage(r) {
+  try {
+    if (!r || !r.token || !r.user || r.user.mustChange) return r;
+    var user = Auth.check(r.token);
+    if ([APP.roles.ADMIN, APP.roles.OPS].indexOf(user.role) < 0) return r;
+    r.boot = runAs(user, 'meta.bootstrap', {});
+    r.first = { dashboard: runAs(user, 'dashboard', {}) };
+  } catch (e) { console.error('first page with sign-in failed: ' + e); delete r.boot; delete r.first; }
+  return r;
 }
 /** Runs one console action for a signed-in user (role checks, then the remembered answer if there is one). */
 function runAs(user, action, data) {

@@ -1,5 +1,5 @@
 /* Phase 4: Exceptions (fix buttons), penalties and deductions, duty actions used by the Duties page. */
-import { api, apiFast } from './api.js';
+import { api, apiFast, prefetch } from './api.js';
 import { esc, icon, toast, dialog, field, formData, skeleton, emptyState, setTitle, $, $$ } from './ui.js';
 import { state, today } from './state.js';
 
@@ -43,13 +43,20 @@ export const dutyActions = {
 let filter = 'ALL', view = 'Open';
 const selected = new Set();
 const IGNORE_NOTE = 'The item leaves the list without changing any hours. A missing IN/OUT then counts 0 hours for that duty, and hours over 12 are not billed. It stays in the records and can be restored from "Ignored".';
+function dutyRange(exc) {
+  const oldest = exc.reduce((m, x) => (!m || x.dutyDate < m ? x.dutyDate : m), '') || today();
+  return { from: oldest < OSC.addDays(today(), -60) ? OSC.addDays(today(), -60) : oldest, to: today() };
+}
+/** v6.2: background loading also fetches the duty details the Exceptions page will need. */
+export async function prefetchExceptionDuties() {
+  try { const exc = await apiFast('exceptions.list', { status: 'Open' }); if (exc.length) prefetch([['duties.list', dutyRange(exc)]]); } catch (e) { /* page loads them when opened */ }
+}
 export async function exceptionsView(c) {
   setTitle('Exceptions');
   c.innerHTML = skeleton(8);
   const [exc, unrec] = await Promise.all([apiFast('exceptions.list', { status: view }), apiFast('unrecognised.list', { status: 'Open' })]);
   // duty details only for the dates that have items (not 45 days of duties)
-  const oldest = exc.reduce((m, x) => (!m || x.dutyDate < m ? x.dutyDate : m), '') || today();
-  const dutiesRes = exc.length ? await apiFast('duties.list', { from: oldest < OSC.addDays(today(), -60) ? OSC.addDays(today(), -60) : oldest, to: today() }) : { duties: [] };
+  const dutiesRes = exc.length ? await apiFast('duties.list', dutyRange(exc)) : { duties: [] };
   const dutyById = {}; dutiesRes.duties.forEach((d) => { dutyById[d.dutyId] = d; });
   const counts = {}; exc.forEach((x) => { counts[x.type] = (counts[x.type] || 0) + 1; });
   const ignoredView = view === 'Ignored';

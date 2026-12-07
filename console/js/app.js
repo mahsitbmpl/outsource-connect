@@ -1,16 +1,18 @@
 /* Console entry: sign-in, shell, router, home. */
-import { api, apiFast, session, setAuthLostHandler, ApiError, timing, setStaleHandler, clearRemembered, prefetch } from './api.js';
+import { api, apiFast, session, setAuthLostHandler, ApiError, timing, setStaleHandler, clearRemembered, prefetch, seed, rememberOwner } from './api.js';
 import { esc, icon, toast, field, formData, showErrors, clearErrors, setBusy, skeleton, initials, setTitle, $ } from './ui.js';
-import { state, loadBoot, isAdmin, go, cachedBoot, useCachedBoot } from './state.js';
+import { state, loadBoot, isAdmin, go, cachedBoot, useCachedBoot, setBoot } from './state.js';
 import { staffList, staffNew, staffDetail, staffImport } from './staff.js';
 import { companiesList, companyNew, companyDetail } from './companies.js';
 import { departmentsView, usersView, settingsView, auditView } from './admin.js';
 import { tabletView, punchesView, unrecognisedView } from './kiosk-admin.js';
 import { dutiesView, rulesView, ruleTestsView } from './duties.js';
 import { dashboardView } from './dashboard.js';
-import { exceptionsView, penaltiesView } from './exceptions.js';
-import { monthView, compareView, automationView } from './month.js';
-import { healthView, parallelView } from './golive.js';
+import { exceptionsView, penaltiesView, prefetchExceptionDuties } from './exceptions.js';
+// v6.2: the month-end and go-live pages (with the Excel/PDF makers) load only when opened
+const lazy = (file, name) => async (c, arg) => (await import(file))[name](c, arg);
+const monthView = lazy('./month.js', 'monthView'), compareView = lazy('./month.js', 'compareView'), automationView = lazy('./month.js', 'automationView');
+const healthView = lazy('./golive.js', 'healthView'), parallelView = lazy('./golive.js', 'parallelView');
 
 const OSC = window.OSC;
 const FOOTER = 'Designed and developed by IT Department, Marengo Asia Hospital, Surat';
@@ -66,6 +68,10 @@ function loginView(message) {
     try {
       const r = await api('auth.login', { username: d.username, password: d.password, userAgent: navigator.userAgent.slice(0, 180) });
       session.set({ token: r.token, user: r.user, expiresAt: r.expiresAt });
+      rememberOwner(r.user.username);
+      // v6.2: sign-in brings the start-up data and the dashboard with it (one trip to Google instead of three)
+      if (r.boot) setBoot(r.boot);
+      if (r.first && r.first.dashboard) seed('dashboard', {}, r.first.dashboard);
       if (r.user.mustChange) changePasswordView(true); else start();
     } catch (ex) { setBusy(btn, false); err.textContent = ex.message; err.hidden = false; }
   };
@@ -148,8 +154,10 @@ function renderShell() {
   document.addEventListener('click', () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); });
   $('#umOut').onclick = logout;
 }
+// v6.2: the Parallel run page can be hidden in Settings (showParallelRun) once the parallel month is over
+const navItems = () => NAV.filter((n) => n.href !== '#/parallel' || !(state.boot && state.boot.menu && state.boot.menu.parallelRun === false));
 function updateNav(hash) {
-  $('#sideLinks').innerHTML = NAV.map((n) => navLink(n, hash)).join('') + (isAdmin() ? '<div class="sec">Admin</div>' + ADMIN_NAV.map((n) => navLink(n, hash)).join('') : '');
+  $('#sideLinks').innerHTML = navItems().map((n) => navLink(n, hash)).join('') + (isAdmin() ? '<div class="sec">Admin</div>' + ADMIN_NAV.map((n) => navLink(n, hash)).join('') : '');
   const tabs = [NAV[0], NAV[1], { href: '#/companies', icon: 'building-2', label: 'Companies' }, { href: '#/more', icon: 'menu', label: 'More' }];
   $('#tabs').innerHTML = tabs.map((t) => { const on = hash === t.href || hash.indexOf(t.href + '/') === 0; return `<a href="${t.href}" class="${on ? 'on' : ''}">${icon(t.icon)}${esc(t.label)}</a>`; }).join('');
 }
@@ -186,7 +194,7 @@ async function homeView(c) {
 
 function moreView(c) {
   setTitle('More');
-  const items = NAV.filter((n) => !n.soon && ['#/home', '#/staff', '#/companies'].indexOf(n.href) < 0).concat(isAdmin() ? ADMIN_NAV : []);
+  const items = navItems().filter((n) => !n.soon && ['#/home', '#/staff', '#/companies'].indexOf(n.href) < 0).concat(isAdmin() ? ADMIN_NAV : []);
   c.innerHTML = `<div class="card" style="display:grid;gap:4px">${items.concat([{ href: '#/password', icon: 'key-round', label: 'Change password' }]).map((n) => `<a class="btn ghost" style="justify-content:flex-start" href="${n.href}">${icon(n.icon)}${esc(n.label)}</a>`).join('')}</div>`;
 }
 
@@ -242,11 +250,16 @@ async function route() {
 
 async function start() {
   // Draw at once from the last start-up data (if any), then refresh from the server in the background.
-  const sess = session.get(), cached = sess && sess.user ? cachedBoot(sess.user.username) : null;
+  const sess = session.get();
+  const fresh = state.boot && state.bootAt && Date.now() - state.bootAt < 60000 && sess && sess.user && state.boot.user.username === sess.user.username;
+  const cached = fresh ? state.boot : sess && sess.user ? cachedBoot(sess.user.username) : null;
   if (cached) {
-    useCachedBoot(cached);
-    renderShell(); route();
-    loadBoot().then(() => { $('#sideLinks') && updateNav(location.hash || '#/home'); warmUp(); }).catch(() => { /* auth handler shows sign-in if needed */ });
+    if (!fresh) useCachedBoot(cached);
+    renderShell();
+    const shown = route();
+    const after = () => { $('#sideLinks') && updateNav(location.hash || '#/home'); warmUpAfter(shown); };
+    if (fresh) after(); // came with the sign-in: nothing more to ask
+    else loadBoot().then(after).catch(() => { /* auth handler shows sign-in if needed */ });
     return;
   }
   app.innerHTML = '<div class="login"><div class="box">' + skeleton(4) + '</div></div>';
@@ -257,8 +270,7 @@ async function start() {
     return;
   }
   renderShell();
-  route();
-  setTimeout(warmUp, 1500);
+  warmUpAfter(route());
 }
 
 setAuthLostHandler((err) => {
@@ -272,11 +284,23 @@ setStaleHandler(() => {
   if (document.querySelector('.scrim') || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   route();
 });
+/**
+ * v6.2: background loading starts only after the page on screen has its data, and travels in small groups side by side,
+ * so it never slows the first page. It covers the pages people open most, with exactly the filters those pages use.
+ */
+function warmUpAfter(shown) {
+  Promise.resolve(shown).catch(() => {}).then(() => setTimeout(warmUp, 150));
+}
 function warmUp() {
-  // one request loads the pages people open most (they then open instantly)
-  const t = state.boot.today;
-  prefetch([['dashboard'], ['exceptions.list', { status: 'Open' }], ['staff.list', { status: 'All' }], ['companies.list'], ['devices.list'], ['punches.range', { from: t, to: t }],
-    ['unrecognised.list', { status: 'Open' }], ['meta.reasonCodes'], ['penalties.list', { month: t.slice(0, 7) }], ['deductions.list', { month: t.slice(0, 7) }]]);
+  if (!state.boot) return;
+  const t = state.boot.today, ym = t.slice(0, 7), prev = window.OSCBill ? window.OSCBill.prevMonth(ym) : ym;
+  prefetch([
+    ['exceptions.list', { status: 'Open' }], ['unrecognised.list', { status: 'Open' }], ['dashboard'], ['devices.list'],
+    ['staff.list', { status: 'All' }], ['companies.list'], ['punches.range', { from: t, to: t }], ['meta.reasonCodes'],
+    ['duties.list', { from: window.OSC.addDays(t, -1), to: t }], ['penalties.list', { month: ym }], ['deductions.list', { month: ym }], ['month.status', { month: prev }],
+    ['month.bills', { month: prev }]
+  ]);
+  prefetchExceptionDuties();
 }
 
 // client-side idle sign-out (the server enforces it too)
@@ -284,7 +308,18 @@ let lastActive = Date.now();
 ['click', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true }));
 setInterval(() => { if (state.boot && Date.now() - lastActive > 30 * 60000) { session.clear(); state.boot = null; loginView('Signed out after 30 idle minutes.'); } }, 60000);
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // v6.2: the app files are kept on this computer and open at once; when a new version has been downloaded, offer a reload
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had || document.getElementById('updBar')) return;
+    const b = document.createElement('div'); b.id = 'updBar'; b.className = 'updbar';
+    b.innerHTML = '<span>A new version of OutSource Connect is ready.</span><button class="btn primary sm" type="button">Reload</button>';
+    b.querySelector('button').onclick = () => location.reload();
+    document.body.appendChild(b);
+  });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 
 const s = session.get();
 if (!s) loginView(); else if (s.user && s.user.mustChange) changePasswordView(true); else start();

@@ -1,7 +1,7 @@
 /* ===== 00 Config: app constants and sheet schema ===== */
 var APP = {
   name: 'OutSource Connect',
-  version: '6.1.0',
+  version: '6.2.0',
   tz: 'Asia/Kolkata',
   roles: { ADMIN: 'ADMIN', OPS: 'OPS' }
 };
@@ -58,10 +58,12 @@ var DEFAULT_SETTINGS = {
   kioskReloadTime: ['03:30', 'time', 'Daily quiet reload time on the tablet'],
   faceMatchThreshold: ['0.45', 'num', 'Face match strictness: lower = stricter (0.35 to 0.55)'],
   faceMatchMargin: ['0.06', 'num', 'Minimum gap between the best and second-best person'],
+  faceStrongGap: ['0.08', 'num', 'A match this much inside the strictness punches on the first look (0 = always look twice)'],
   livenessEnabled: ['true', 'bool', 'Ask for a blink or small head turn before punching'],
   duplicateWindowMin: ['3', 'int', 'Ignore a second punch by the same person within these minutes'],
   kioskNewInAfterHours: ['36', 'int', 'If the last IN is older than this, the next punch is a new IN (forgotten OUT)'],
-  kioskMinFacePct: ['16', 'int', 'Face must be at least this % of the camera width (ignores people behind)']
+  kioskMinFacePct: ['16', 'int', 'Face must be at least this % of the camera width (ignores people behind)'],
+  showParallelRun: ['true', 'bool', 'Show the Parallel run page in the menu (turn off after the parallel month)']
 };
 
 var DEFAULT_DEPARTMENTS = [

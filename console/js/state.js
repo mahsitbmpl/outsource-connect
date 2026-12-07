@@ -15,6 +15,11 @@ export async function loadBoot() {
   try { localStorage.setItem(BOOT_KEY, JSON.stringify(state.boot)); } catch (e) { /* ignore */ }
   return state.boot;
 }
+/** v6.2: start-up data that came with the sign-in reply. */
+export function setBoot(b) {
+  state.boot = b; state.user = b.user; state.bootAt = Date.now();
+  try { localStorage.setItem(BOOT_KEY, JSON.stringify(b)); } catch (e) { /* ignore */ }
+}
 export function useCachedBoot(b) { state.boot = b; state.user = b.user; state.bootAt = 0; }
 export const isAdmin = () => state.user && state.user.role === 'ADMIN';
 export const go = (hash) => { if (location.hash === hash) window.dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = hash; };

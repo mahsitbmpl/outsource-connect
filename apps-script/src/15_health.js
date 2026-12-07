@@ -12,6 +12,8 @@ var Health = (function () {
     var keys = p.getKeys ? p.getKeys() : [];
     keys.filter(function (x) { return /^RUNTIME_\d{4}-\d{2}-\d{2}$/.test(x) && x.slice(8) < OSC.addDays(Clock.today(), -14); }).forEach(function (x) { p.deleteProperty(x); });
   }
+  /** Milliseconds of automatic run time used today. */
+  function runtimeToday() { return parseInt(P().getProperty('RUNTIME_' + Clock.today()) || '0', 10) || 0; }
   function sharing(fileOrFolder) {
     try {
       var a = String(fileOrFolder.getSharingAccess()), perm = String(fileOrFolder.getSharingPermission());
@@ -83,7 +85,7 @@ var Health = (function () {
     time('Tablet start-up data', function () { Kiosk.sync({ deviceId: 'SPEED' }, {}); });
     return { at: Clock.now(), results: out };
   }
-  return { check: check, integrity: integrity, speed: speed, addRuntime: addRuntime };
+  return { check: check, integrity: integrity, speed: speed, addRuntime: addRuntime, runtimeToday: runtimeToday };
 })();
 
 /* ---------- archive: rows of old years leave the main sheet (kept in "OutSource Connect archive YYYY") ---------- */

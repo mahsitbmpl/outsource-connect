@@ -1,5 +1,5 @@
 /* Phase 2 console pages: face enrollment, tablets, punches, unrecognised faces. */
-import { api, apiFast } from './api.js';
+import { api, apiFast, forceFresh } from './api.js';
 import { esc, icon, toast, dialog, field, formData, skeleton, emptyState, setTitle, toCSV, download, $, $$ } from './ui.js';
 import { state, isAdmin, today } from './state.js';
 
@@ -57,11 +57,12 @@ export async function tabletView(c) {
         <dt>Last punch</dt><dd class="tnum">${esc(d.lastPunchAt ? OSC.fmtDateTime(d.lastPunchAt) : '—')}</dd>
         <dt>App version</dt><dd>${esc(d.appVersion || '—')} ${d.backend ? '· ' + esc(d.backend) : ''}</dd></dl>
         ${d.diag ? `<div class="diag"><b>Health of the face app</b> (since it last started)<br>Running ${esc(d.diag.uptimeMin != null ? Math.round(d.diag.uptimeMin) + ' min' : '—')} · recognition ${esc(d.diag.recogMs != null ? Math.round(d.diag.recogMs) + ' ms' : '—')} · detection ${esc(d.diag.detectMs != null ? Math.round(d.diag.detectMs) + ' ms' : '—')} · camera ${esc(d.diag.camRes || '—')}<br>
+          ${d.diag.punches ? `Face to punch: ${esc((d.diag.punchMs / 1000).toFixed(1))} s on average (last ${esc((d.diag.lastPunchMs / 1000).toFixed(1))} s, ${esc(d.diag.punches)} punches) · live-face check ${d.diag.liveness ? 'on' : 'off'}<br>` : ''}
           Self-repairs: ${esc(d.diag.loopStalls || 0)} stuck loop, ${esc(d.diag.camRestarts || 0)} camera restart${d.diag.reloadReason ? ' · last restart: ' + esc(d.diag.reloadReason) : ''}</div>` : ''}
         ${isAdmin() ? `<div class="formbar"><button class="btn ghost sm" data-revoke="${esc(d.deviceId)}">${icon('ban')}Remove tablet</button></div>` : ''}</div>`).join('')}</div>`
       : `<div class="card">${emptyState('tablet-smartphone', 'No tablet is set up yet.' + (isAdmin() ? ' Click "Add tablet" to get a setup code.' : ' Ask the Admin to add one.'))}</div>`}
     ${list.some((d) => !d.active) ? `<div class="card"><h3>Removed tablets</h3>${list.filter((d) => !d.active).map((d) => `<div>${esc(d.deviceId)} · ${esc(d.name)}</div>`).join('')}</div>` : ''}`;
-  $('#rf').onclick = () => tabletView(c);
+  $('#rf').onclick = () => { forceFresh(['devices.list']); tabletView(c); };
   const add = $('#add');
   if (add) add.onclick = async () => {
     const r = await dialog({ title: 'Add tablet', submitLabel: 'Create setup code', body: `<div class="form">${field('name', 'Tablet name', { value: 'Lobby tablet', required: true })}</div>`,
