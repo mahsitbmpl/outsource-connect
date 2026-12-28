@@ -34,7 +34,7 @@ export const kv = {
   del: (k) => tx('kv', 'readwrite', (s) => { s.delete(k); })
 };
 
-/** Queue items: {id, kind:'punch'|'unrec'|'enroll', at, payload, tries} */
+/** Queue items: {id, kind, at, payload, tries}. Kinds: punch, enroll, enrollFail (sent first); photo, unrec (sent later, a few at a time). */
 export const queue = {
   add: (item) => tx('queue', 'readwrite', (s) => { s.put(Object.assign({ tries: 0 }, item)); }),
   all: () => tx('queue', 'readonly', (s) => req(s.index('at').getAll())),
@@ -42,5 +42,17 @@ export const queue = {
   bump: (ids) => tx('queue', 'readwrite', async (s) => {
     for (const id of ids) { const it = await req(s.get(id)); if (it) { it.tries = (it.tries || 0) + 1; s.put(it); } }
   }),
-  count: () => tx('queue', 'readonly', (s) => req(s.count()))
+  count: () => tx('queue', 'readonly', (s) => req(s.count())),
+  /** Oldest items of these kinds, at most `max` (reads one by one, so waiting photos do not fill the memory). */
+  some: (kinds, max) => tx('queue', 'readonly', (s) => new Promise((resolve, reject) => {
+    const out = [], c = s.index('at').openCursor();
+    c.onsuccess = () => { const x = c.result; if (!x || out.length >= max) return resolve(out); if (kinds.indexOf(x.value.kind) >= 0) out.push(x.value); x.continue(); };
+    c.onerror = () => reject(c.error);
+  })),
+  /** How many wait: {main: punches and enrollments, photos, enroll} */
+  counts: () => tx('queue', 'readonly', (s) => new Promise((resolve, reject) => {
+    const n = { main: 0, photos: 0, enroll: 0 }, c = s.openCursor();
+    c.onsuccess = () => { const x = c.result; if (!x) return resolve(n); const k = x.value.kind; if (k === 'photo' || k === 'unrec') n.photos++; else n.main++; if (k === 'enroll') n.enroll++; x.continue(); };
+    c.onerror = () => reject(c.error);
+  }))
 };

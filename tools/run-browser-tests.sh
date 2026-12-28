@@ -16,4 +16,5 @@ run "--demo --month" e2e_v61.py
 run "--demo" e2e_kiosk_selfheal.py
 run "--demo --month" e2e_v62.py
 run "--demo" e2e_kiosk_speed.py
+run "--demo" e2e_v63.py
 pkill -f tools/dev-server.js; echo "ALL BROWSER TESTS OK"

@@ -31,7 +31,7 @@ async def main():
         await k.fill('#code', code); await k.click('#setupForm button')
         await k.wait_for_function("document.body.dataset.mode==='idle'", timeout=120000)
         st = await k.evaluate("({v: window.__kiosk.VERSION, res: document.querySelector('#cam').videoWidth + 'x' + document.querySelector('#cam').videoHeight})")
-        print('kiosk', st); assert st['v'] == '3.2.0' and st['res'] == '640x480', st
+        print('kiosk', st); assert st['v'] == '3.3.0' and st['res'] == '640x480', st
 
         # 1. screen off for a while, then on: the camera is restarted and the loop keeps going
         await k.evaluate("""() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis || 'visible' });

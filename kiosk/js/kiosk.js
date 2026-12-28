@@ -2,9 +2,10 @@
 import { kv, queue } from './store.js';
 import * as net from './net.js';
 import * as cam from './face.js';
+import { createStation } from './station.js';
 
 const L = window.KioskLogic, OSC = window.OSC;
-const VERSION = '3.2.0';
+const VERSION = '3.3.0';
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,14 +20,20 @@ const TXT = {
   stepCloser: ['Step closer and look straight at the camera', 'पास आकर सीधे कैमरे में देखें'],
   enrolling: ['Enrolling', 'नामांकन'], straight: ['Look straight at the camera', 'सीधे कैमरे में देखें'], dark: ['Too dark: face the light', 'बहुत अंधेरा है'],
   bright: ['Too bright behind you', 'पीछे बहुत रोशनी है'], blurry: ['Hold still', 'स्थिर रहें'], farther: ['Move back a little', 'थोड़ा पीछे जाएँ'],
-  unclear: ['Face not clear', 'चेहरा साफ़ नहीं'], testPunch: ['Test punch: look at the camera again', 'परीक्षण: फिर से कैमरे में देखें'],
-  enrolled: ['Face enrolled', 'चेहरा दर्ज हो गया'], notCounted: ['Test punch is not counted as attendance', 'यह उपस्थिति में नहीं गिना जाएगा']
+  unclear: ['Face not clear', 'चेहरा साफ़ नहीं'], onlyOne: ['Only one person, please', 'कृपया एक ही व्यक्ति'],
+  changed: ['Face changed: starting again', 'चेहरा बदला: फिर से शुरू'], goOn: ['Good, keep looking', 'ठीक है, देखते रहें'],
+  enrolled: ['Face enrolled', 'चेहरा दर्ज हो गया'], notCounted: ['This is not attendance. Punch later.', 'यह उपस्थिति नहीं है'],
+  stepAway: ['Done. Please step away', 'हो गया। कृपया हट जाएँ']
 };
 const t2 = (k) => `<span>${esc(TXT[k][0])}</span><span class="hi">${esc(TXT[k][1])}</span>`;
 const LIMITS = { minFaceRatio: 0.2, maxFaceRatio: 0.65, maxYaw: 0.14, maxRoll: 12, minBright: 55, maxBright: 215, minSharp: 25, minScore: 0.75 };
+// after 8 seconds without enough good pictures (evening light, older eyes): a little less strict, still clear enough to recognise
+const LIMITS_EASY = { minFaceRatio: 0.18, maxFaceRatio: 0.7, maxYaw: 0.18, maxRoll: 15, minBright: 42, maxBright: 228, minSharp: 12, minScore: 0.65 };
 
 const S = {
   mode: 'loading', people: [], byId: {}, gallery: [], last: {}, config: null, facesVersion: null, enroll: null,
+  // v6.3: what the server sent (roster, faces, thumbs), enrollments saved here and not yet on the server (local), refused ones (failed)
+  v3: false, roster: [], faces: {}, thumbs: {}, local: {}, failed: {}, doneReq: {}, station: false, hold: L.Hold(5000), gen: 0, resultAt: 0, resultWho: '',
   live: L.Liveness(), consensus: L.Consensus(2, 3), presenceAt: 0, lostAt: 0, unknown: 0, lastUnrecAt: 0, cooldown: {},
   resultUntil: 0, camFails: 0, audio: null, wake: null, backend: '', lastPunchAt: '',
   // self-repair (v3.1): the loop and the camera are watched; the app restarts itself quietly when needed
@@ -37,13 +44,19 @@ const S = {
 try { const r = JSON.parse(localStorage.getItem('osc.k.reload') || 'null'); if (r) S.diag.reloadReason = r.reason + ' at ' + new Date(r.at + 19800000).toISOString().slice(11, 16); } catch (e) { /* none */ }
 /** Restarts the app (quick: everything is cached on the tablet) and remembers why, for the Tablet page in the console. */
 function restartApp(reason) {
+  S.gen++; // whatever is still running must not touch the screen any more
   try { localStorage.setItem('osc.k.reload', JSON.stringify({ reason, at: Date.now() })); } catch (e) { /* ignore */ }
   location.reload();
 }
 
 // ---------- screens ----------
 const app = () => $('#app');
-function setMode(m) { S.mode = m; document.body.dataset.mode = m; }
+const PUNCHING = ['idle', 'scan', 'result'];
+function setMode(m) {
+  // from the punch screens to the menu or enrollment, and back: a camera round still on its way must not draw over the new screen
+  if ((PUNCHING.indexOf(m) >= 0) !== (PUNCHING.indexOf(S.mode) >= 0) || (m === 'enroll') !== (S.mode === 'enroll')) S.gen++;
+  S.mode = m; document.body.dataset.mode = m;
+}
 function clockParts() {
   const ms = net.serverNow(), d = new Date(ms + 19800000);
   const date = OSC.fmtDate(OSC.todayIST(ms));
@@ -60,7 +73,7 @@ function statusChip() {
 }
 function showIdle() {
   setMode('idle');
-  app().innerHTML = `<div class="k-idle"><div class="k-idle-c" id="drift"><b data-clockshort>${clockParts().short}</b><span>${esc(TXT.look[0])} · <span class="hi">${esc(TXT.look[1])}</span></span></div>
+  app().innerHTML = `<div class="k-idle"><i class="k-corner" aria-hidden="true">≡</i><div class="k-idle-c" id="drift"><b data-clockshort>${clockParts().short}</b><span>${esc(TXT.look[0])} · <span class="hi">${esc(TXT.look[1])}</span></span></div>
     <div class="k-idle-dot">${S.audio && S.audio.state !== 'running' ? '<span>Tap screen once to turn on sound</span>' : ''}<span data-q></span><span>${navigator.onLine ? 'online' : 'offline'}</span><span>v${VERSION}</span></div></div>`;
   driftClock();
 }
@@ -76,6 +89,7 @@ function photoBox(staffId, cls) {
 }
 function showResult(kind, o) {
   setMode('result');
+  S.resultAt = performance.now(); S.resultWho = ['IN', 'OUT', 'DUP'].indexOf(kind) >= 0 ? o.staffId : '';
   S.resultUntil = performance.now() + (kind === 'bad' ? 3500 : 4500);
   const cls = { IN: 'in', OUT: 'out', DUP: 'dup', bad: 'bad', ok: 'in', fail: 'bad' }[kind];
   const icon = { IN: '✓', OUT: '⇥', DUP: '⧉', bad: '✕', ok: '✓', fail: '✕' }[kind];
@@ -100,7 +114,7 @@ function showSetup(msg) {
     if (!c) { $('#setupErr').textContent = 'That code is not complete. Check every group of 4 characters.'; return; }
     $('#setupErr').textContent = 'Connecting…';
     await net.saveCreds(c);
-    try { await sync(true); start(); }
+    try { await loadSaved(); await sync(true); start(); }
     catch (err) { await net.clearCreds(); $('#setupErr').textContent = err.code === 'NETWORK' ? 'No internet. Connect the tablet to Wi-Fi and try again.' : err.message; }
   };
 }
@@ -130,22 +144,70 @@ function beep(kind) {
 }
 
 // ---------- data ----------
-function applySync(d) {
-  S.config = d.config; S.facesVersion = d.facesVersion; S.people = d.people;
-  S.byId = {}; d.people.forEach((p) => { S.byId[p.staffId] = p; });
-  S.gallery = d.people.map((p) => ({ staffId: p.staffId, descriptors: p.descriptors }));
-  d.people.forEach((p) => {
-    const mine = S.last[p.staffId];
-    if (p.last && (!mine || p.last.at >= mine.at)) S.last[p.staffId] = { type: p.last.type, at: p.last.at };
-  });
+/** Reply of an older server, or data saved by kiosk 3.2: same shape as the new one. */
+function fromOld(d) {
+  const faces = {};
+  const roster = d.people.map((p) => { faces[p.staffId] = { v: 'old', d: p.descriptors }; if (p.thumb) S.thumbs[p.staffId] = { t: 'old', thumb: p.thumb }; return { i: p.staffId, n: p.name, d: p.dept, g: p.designation, f: 'Active', v: 'old', t: 'old', l: p.last ? [p.last.type, p.last.at] : undefined }; });
+  return { v3: false, config: d.config, facesVersion: d.facesVersion, roster, faces };
 }
+/** Joins the server's list with the enrollments made here, so a person can punch before the upload is finished. */
+function rebuild() {
+  S.byId = {}; S.gallery = [];
+  S.roster.forEach((r) => {
+    const mine = S.local[r.i], f = mine || S.faces[r.i];
+    if (!f || !f.d || !f.d.length) return;
+    S.byId[r.i] = { staffId: r.i, name: r.n, dept: r.d, designation: r.g, thumb: (mine && mine.thumb) || (S.thumbs[r.i] || {}).thumb || '' };
+    S.gallery.push({ staffId: r.i, descriptors: f.d });
+  });
+  S.people = Object.values(S.byId);
+}
+function applySync(d, startedAt) {
+  if (!d.roster) d = fromOld(d);
+  S.v3 = d.v3 !== false; S.config = d.config; S.facesVersion = d.facesVersion;
+  const old = S.faces; S.roster = d.roster; S.faces = {};
+  d.roster.forEach((r) => {
+    const f = d.faces[r.i] || (old[r.i] && old[r.i].v === r.v ? old[r.i] : null); // only changed faces are sent
+    if (r.v && f) S.faces[r.i] = f;
+    const mine = S.last[r.i];
+    if (r.l && (!mine || r.l[1] >= mine.at)) S.last[r.i] = { type: r.l[0], at: r.l[1] };
+    const loc = S.local[r.i];
+    if (loc && loc.status === 'done' && S.faces[r.i] && startedAt > loc.doneAt) { // the server has it now
+      if (loc.thumb && r.t) { S.thumbs[r.i] = { t: r.t, thumb: loc.thumb }; kv.set('thumbs', S.thumbs); }
+      delete S.local[r.i]; kv.set('local', S.local);
+    }
+  });
+  rebuild();
+}
+let syncing = null;
 async function sync(throwErrors) {
+  if (!syncing) syncing = doSync().finally(() => { syncing = null; });
+  try { return await syncing; } catch (e) { handleNetError(e); if (throwErrors) throw e; return null; }
+}
+async function doSync() {
+  const have = {}; Object.keys(S.faces).forEach((id) => { have[id] = S.faces[id].v; });
+  const t = performance.now(), d = await net.call('kiosk.sync', { v3: true, have }, 60000);
+  applySync(d, t);
+  await kv.set('srv', { v3: S.v3, config: S.config, facesVersion: S.facesVersion, roster: S.roster, faces: S.faces }); await kv.set('last', S.last);
+  loadThumbs();
+  return d;
+}
+let thumbing = false;
+/** Face photos come later, a few at a time, while nobody is in front. Punching never waits for them. */
+async function loadThumbs() {
+  if (thumbing || !S.v3) return; thumbing = true;
   try {
-    const d = await net.call('kiosk.sync', {});
-    applySync(d);
-    await kv.set('sync', d); await kv.set('last', S.last);
-    return d;
-  } catch (e) { handleNetError(e); if (throwErrors) throw e; return null; }
+    const known = {}; S.roster.forEach((r) => { known[r.i] = r.t; });
+    Object.keys(S.thumbs).forEach((id) => { if (!known[id]) delete S.thumbs[id]; });
+    for (;;) {
+      const want = S.roster.filter((r) => r.t && !S.local[r.i] && (S.thumbs[r.i] || {}).t !== r.t).slice(0, 6).map((r) => r.i);
+      if (!want.length) break;
+      while (S.mode !== 'idle' && S.mode !== 'list') await sleep(2000);
+      const r = await net.call('kiosk.thumbs', { ids: want }, 60000), vers = {}; S.roster.forEach((x) => { vers[x.i] = x.t; });
+      want.forEach((id) => { const x = r.thumbs[id] || {}; S.thumbs[id] = { t: vers[id], thumb: x.thumb || '' }; if (S.byId[id] && x.thumb) S.byId[id].thumb = x.thumb; });
+      await kv.set('thumbs', S.thumbs);
+      await sleep(500);
+    }
+  } catch (e) { /* next sync tries again */ } finally { thumbing = false; }
 }
 function handleNetError(e) {
   if (e && (e.code === 'DEVICE_REVOKED' || e.code === 'DEVICE_AUTH')) { net.clearCreds().then(() => showSetup(e.message)); }
@@ -161,11 +223,18 @@ function resetPresence() { S.live.reset(); S.consensus.reset(); S.unknown = 0; S
  *  - a very clear match punches on the first look; a borderline one needs 2 of 3 looks;
  *  - once the person is known, only the live-face check runs (quicker rounds), then one last look confirms the same face.
  */
+const LOOKING = ['idle', 'scan', 'result', 'enroll', 'check']; // on every other screen the camera loop rests
 async function tick() {
-  if (S.mode === 'setup' || S.mode === 'loading' || S.mode === 'error') return;
-  if (S.mode === 'result') { if (performance.now() < S.resultUntil) return; showScan('look'); }
-  if (S.enroll) return enrollTick();
+  const g = S.gen; // v3.3: a round that was given up as stuck must not act when it wakes up later
+  if (LOOKING.indexOf(S.mode) < 0) return;
+  if (S.mode === 'enroll') return S.enroll ? enrollTick(g) : showIdle();
+  if (S.mode === 'check') return checkTick(g);
+  if (S.mode === 'result') {
+    if (performance.now() < S.resultUntil) return nextPerson(g);
+    resetPresence(); showScan('look');
+  }
   const f = await cam.closestFace(S.mode === 'idle');
+  if (g !== S.gen) return;
   const now = performance.now();
   if (f) S.lastFaceAt = now;
   const minRatio = (S.config ? S.config.minFacePct : 16) / 100;
@@ -183,7 +252,10 @@ async function tick() {
   // 1. who is it?
   if (!S.who) {
     const desc = await cam.describe(f);
+    if (g !== S.gen) return;
     const m = L.bestMatch(desc, S.gallery, thr, margin);
+    if (m.ok && S.hold.check(m.staffId, performance.now())) { showScan('stepAway'); return; } // just enrolled: no punch by accident
+    const pr = $('#prompt'); if (pr && pr.dataset.k === 'stepAway') showScan('look');
     if (m.ok && (S.cooldown[m.staffId] || 0) > performance.now()) return; // just punched: ignore quietly
     const winner = S.consensus.push(m.ok ? m.staffId : null, L.isStrong(m, thr, cfg.strongGap));
     if (!winner) {
@@ -202,13 +274,23 @@ async function tick() {
   let m = S.who.m;
   if (!S.who.liveBefore) {
     const m2 = L.bestMatch(await cam.describe(f), S.gallery, thr, margin);
+    if (g !== S.gen) return;
     if (!m2.ok || m2.staffId !== S.who.staffId) { resetPresence(); return; }
     m = m2;
   }
-  return punch(S.who.staffId, m);
+  return punch(S.who.staffId, m, f);
+}
+/** While a result is shown: the next person in the queue is served at once instead of looking at somebody else's screen. */
+async function nextPerson(g) {
+  if (!S.resultWho || performance.now() - S.resultAt < 1200 || !S.gallery.length) return;
+  const cfg = S.config || {}, f = await cam.closestFace();
+  if (g !== S.gen || !f || f.widthRatio < (cfg.minFacePct || 16) / 100) return;
+  const m = L.bestMatch(await cam.describe(f), S.gallery, cfg.threshold || 0.45, cfg.margin || 0.06);
+  if (g !== S.gen || S.mode !== 'result' || !m.ok || m.staffId === S.resultWho || (S.cooldown[m.staffId] || 0) > performance.now()) return;
+  resetPresence(); showScan('look');
 }
 
-async function punch(staffId, m) {
+async function punch(staffId, m, face) {
   const p = S.byId[staffId], cfg = S.config;
   const now = Math.round(net.serverNow());
   const d = L.decideType(S.last[staffId], now, cfg.dupWindowMin, cfg.newInAfterHours);
@@ -223,10 +305,14 @@ async function punch(staffId, m) {
     return;
   }
   const rec = { punchId: L.uuid(), staffId, type: d.kind, at: now, deviceTime: Date.now(), distance: m.distance, liveness: S.live.passed() || (cfg.liveness ? 'none' : 'off'),
-    offline: !navigator.onLine, photo: cam.snapshot(320, 0.6) };
+    offline: !navigator.onLine };
+  // v3.3: the punch goes alone (tiny, instant); its photo (face and shoulders) follows when there is time
+  const photo = cam.thumbnail(face, 240, 0.8, 0.6);
+  if (S.v3) rec.photoLater = true; else rec.photo = photo;
   S.last[staffId] = { type: d.kind, at: now };
   S.lastPunchAt = OSC.nowISTString(now);
   await queue.add({ id: rec.punchId, kind: 'punch', at: now, payload: rec });
+  if (S.v3) queue.add({ id: 'ph-' + rec.punchId, kind: 'photo', at: now, payload: { punchId: rec.punchId, staffId, at: now, photo } });
   kv.set('last', S.last);
   const chip = navigator.onLine ? statusChip() : '<span class="k-chip">○ Saved on tablet · will sync</span>';
   if (d.kind === 'IN') showResult('IN', { staffId, name: p.name, status: t2('inOk'), meta, time: timeOf(now), foot: t2('welcome'), chip });
@@ -245,102 +331,146 @@ function notRecognised(m) {
   if (now - S.lastUnrecAt < 60000) return; // at most one photo a minute
   S.lastUnrecAt = now;
   const id = L.uuid();
-  queue.add({ id, kind: 'unrec', at: now, payload: { id, at: Math.round(net.serverNow()), photo: cam.snapshot(480, 0.65), bestStaffId: m.staffId || '', bestDistance: m.distance } }).then(flushSoon);
+  queue.add({ id, kind: 'unrec', at: now, payload: { id, at: Math.round(net.serverNow()), photo: cam.snapshot(360, 0.6), bestStaffId: m.staffId || '', bestDistance: m.distance } }).then(flushSoon);
 }
 
-// ---------- enrollment ----------
-async function beginEnroll(req) {
-  S.enroll = { req, phase: 'capture', samples: [], thumb: '', quality: [], startedAt: performance.now(), lastShot: 0, testAt: 0 };
+// ---------- enrollment (v3.3: everything happens on the tablet, nothing waits for the server) ----------
+/** req: {staffId, name, dept, mode: 'enroll'|'sample', source: 'station'|'console', reqId?} */
+function beginEnroll(req) {
+  S.enroll = { req, phase: 'capture', cap: L.Capture(5), thumb: '', shots: [], startedAt: performance.now(), lastShot: 0, hint: '', hintAt: 0, dupe: null };
+  if (req.source === 'console' && !req.told) { req.told = true; net.call('kiosk.enrollStart', { reqId: req.reqId }).catch(() => {}); }
   setMode('enroll');
-  renderEnroll('straight');
-  try { await net.call('kiosk.enrollStart', { reqId: req.reqId }); } catch (e) { /* retried by poll */ }
+  app().innerHTML = `<div class="k-screen k-enroll">${topBar('Enrollment')}
+    <div class="k-en"><div class="k-stage small"><div class="k-ring"></div></div>
+      <div><h3>${t2('enrolling')}</h3><div class="k-name">${esc(req.name)}</div><div class="k-meta">${esc(req.staffId)}${req.mode === 'sample' ? ' · more pictures' : ''}</div>
+      <div class="k-frames">${'<i></i>'.repeat(5)}</div><div class="k-hint" id="hint"></div></div></div>
+    <footer class="k-foot"><span>One person in front of the tablet. Others wait 2 metres away.</span><button class="kb" id="enc">Cancel</button></footer></div>`;
+  $('#enc').onclick = () => station.captureStopped('Cancelled');
+  enrollHint('straight');
 }
-function renderEnroll(hintKey, done) {
-  const e = S.enroll; if (!e) return;
-  const n = e.samples.length;
-  app().innerHTML = `<div class="k-screen k-enroll">${topBar('Enrollment mode · started from the console')}
-    <div class="k-en"><div class="k-stage small"><div class="k-ring ${done ? 'ok' : ''}"></div></div>
-      <div><h3>${t2('enrolling')}</h3><div class="k-name">${esc(e.req.name)}</div><div class="k-meta">${esc(e.req.staffId)}${e.req.mode === 'sample' ? ' · adding another sample' : ''}</div>
-      <div class="k-frames">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>
-      <div class="k-hint">${hintKey ? t2(hintKey) : ''}</div></div></div>
-    <footer class="k-foot"><span>Front face only. 5 photos, then a test punch that is not counted.</span>${statusChip()}</footer></div>`;
+/** Changes only the small texts, so the Cancel button always reacts. A message stays at least 0.7 s, to be readable. */
+function enrollHint(key, important) {
+  const e = S.enroll, el = $('#hint'); if (!e || !el) return;
+  const now = performance.now();
+  if (e.hint !== key && (important || now - e.hintAt > 700)) { e.hint = key; e.hintAt = important ? now + 900 : now; el.innerHTML = t2(key); }
+  const n = e.cap.count(); document.querySelectorAll('.k-frames i').forEach((x, i) => { x.className = i < n ? 'f' : ''; });
 }
-async function enrollTick() {
-  const e = S.enroll, cfg = S.config || {};
-  if (performance.now() - e.startedAt > 120000) return endEnroll('fail', 'Enrollment timed out (2 minutes)');
-  const f = await cam.closestFace();
-  if (e.phase === 'test') {
-    if (!f || performance.now() < e.testAt) return;
-    const desc = await cam.describe(f);
-    const d = Math.min(...e.samples.map((s) => L.dist(desc, s)));
-    if (d < (cfg.threshold || 0.45)) {
-      try { await net.call('kiosk.enrollConfirm', { reqId: e.req.reqId, distance: L.round4(d) }); }
-      catch (err) { return renderEnroll(null); }
-      return endEnroll('ok');
-    }
-    if (performance.now() - e.testAt > 15000) return endEnroll('fail', 'Test punch did not match. Please enroll again.');
-    return;
-  }
-  if (!f) return renderEnroll('straight');
+async function enrollTick(g) {
+  const e = S.enroll, cfg = S.config || {}, age = performance.now() - e.startedAt;
+  if (age > 60000) return station.captureStopped(e.hint && TXT[e.hint] ? TXT[e.hint][0] + '.' : 'No clear face in one minute.');
+  const f = await cam.closestFace(), now = performance.now();
+  if (g !== S.gen || S.enroll !== e) return;
+  if (!e.cap.see(f, now)) { e.shots = []; if (f) return enrollHint('changed', true); }
+  if (!f) return enrollHint('straight');
+  if (f.otherRatio > 0.4) return enrollHint('onlyOne', true); // a second person close to the camera: wait
+  const lim = age > 8000 ? LIMITS_EASY : LIMITS;
   const q = Object.assign({ faceWidthRatio: f.widthRatio, score: f.score, yaw: f.yaw, roll: f.roll }, cam.quality(f));
-  const problem = L.enrollProblem(q, LIMITS);
-  if (problem) return renderEnroll(problem);
-  if (performance.now() - e.lastShot < 350) return;
-  e.lastShot = performance.now();
+  const problem = L.enrollProblem(q, lim);
+  if (problem) return enrollHint(problem);
+  if (now - e.lastShot < 220) return;
+  e.lastShot = now;
+  const thumb = cam.thumbnail(f, 160); // the photo and the face numbers come from the same moment
   const desc = L.packDescriptor(await cam.describe(f));
-  if (!e.thumb) e.thumb = cam.thumbnail(f, 128);
-  e.samples.push(desc); e.quality.push({ b: Math.round(q.brightness), s: Math.round(q.sharpness), w: L.round4(q.faceWidthRatio) });
-  renderEnroll(null);
-  if (e.samples.length < 5) return;
-  if (!L.samplesConsistent(e.samples, 0.4)) { e.samples = []; e.quality = []; return renderEnroll('blurry'); }
-  // local duplicate check (the server checks again)
-  const others = S.gallery.filter((g) => g.staffId !== e.req.staffId);
-  const dupe = e.samples.map((s) => L.bestMatch(s, others, cfg.threshold || 0.45, 0)).find((m) => m.ok);
-  if (dupe) return endEnroll('fail', 'This face is already enrolled as ' + dupe.staffId);
-  try {
-    const r = await net.call('kiosk.enrollSubmit', { reqId: e.req.reqId, descriptors: e.samples, thumb: e.thumb, quality: e.quality });
-    if (r.status === 'Failed') return endEnroll('fail', r.message, true);
-  } catch (err) { e.samples = []; return renderEnroll(null); }
-  e.phase = 'test'; e.testAt = performance.now() + 1500;
-  app().querySelector('.k-hint').innerHTML = t2('testPunch');
+  if (g !== S.gen || S.enroll !== e) return;
+  const shot = { desc, sharp: q.sharpness, thumb, q: { b: Math.round(q.brightness), s: Math.round(q.sharpness), w: L.round4(q.faceWidthRatio) } };
+  const r = e.cap.add(shot);
+  if (r === 'changed') { e.shots = [shot]; return enrollHint('changed', true); }
+  e.shots.push(shot);
+  enrollHint('goOn');
+  if (r !== 'full') return;
+  e.thumb = e.shots[e.cap.best()].thumb;
+  // already enrolled under another name? (checked again by the server)
+  const others = S.gallery.filter((x) => x.staffId !== e.req.staffId);
+  e.dupe = others.length ? e.cap.samples().map((d) => L.bestMatch(d, others, cfg.threshold || 0.45, 0)).filter((m) => m.ok).sort((a, b) => a.distance - b.distance)[0] || null : null;
+  station.review();
 }
-async function endEnroll(result, message, alreadyReported) {
-  const e = S.enroll; S.enroll = null;
-  if (result === 'ok') {
-    showResult('ok', { staffId: e.req.staffId, name: e.req.name, status: t2('enrolled'), meta: e.req.staffId, sub: t2('notCounted'), foot: '' });
-    await sync();
-  } else {
-    if (!alreadyReported) { try { await net.call('kiosk.enrollFail', { reqId: e.req.reqId, message }); } catch (x) { /* ignore */ } }
-    showResult('fail', { staffId: e.req.staffId, name: e.req.name, status: 'Enrollment stopped', meta: message, foot: 'The Ops manager can start it again' });
+/** "Yes, save": active on this tablet at once, uploaded in the background. */
+async function saveEnroll(e) {
+  const q = e.req, id = L.uuid(), samples = e.cap.samples(), at = Math.round(net.serverNow());
+  const rec = { id, staffId: q.staffId, mode: q.mode, descriptors: samples, thumb: e.thumb, quality: e.shots.map((x) => x.q), at };
+  if (q.reqId) { rec.reqId = q.reqId; S.doneReq[q.reqId] = 1; }
+  const cur = q.mode === 'sample' ? ((S.local[q.staffId] || S.faces[q.staffId] || {}).d || []) : [];
+  S.local[q.staffId] = { id, d: cur.concat(samples), thumb: e.thumb, status: 'waiting' };
+  delete S.failed[q.staffId];
+  S.hold.add(q.staffId, performance.now() + 60000); // no punch for 60 s and until the person has stepped away
+  rebuild();
+  await queue.add({ id, kind: 'enroll', at, payload: rec });
+  await kv.set('local', S.local); kv.set('failed', S.failed);
+  flushSoon();
+}
+/** The server's answer to an enrollment. */
+async function onEnroll(item, res) {
+  const id = item.payload.staffId, loc = S.local[id];
+  if (loc && loc.id === item.id) {
+    if (res.status === 'Done') { loc.status = 'done'; loc.doneAt = performance.now(); }
+    else { delete S.local[id]; S.failed[id] = res.message || 'refused by the server'; }
   }
+  await kv.set('local', S.local); await kv.set('failed', S.failed);
+  rebuild();
+  sync();
 }
+function failConsole(q, message) { S.doneReq[q.reqId] = 1; const id = L.uuid(); queue.add({ id, kind: 'enrollFail', at: Date.now(), payload: { reqId: q.reqId, message } }).then(flushSoon); }
+function showEnrolled(q) { showResult('ok', { staffId: q.staffId, name: q.name, status: t2('enrolled'), meta: q.staffId, sub: t2('notCounted'), foot: t2('stepAway') }); }
+function showStopped(q, message) { showResult('fail', { staffId: q.staffId, name: q.name, status: 'Enrollment stopped', meta: message, foot: 'It can be started again from the console' }); }
+async function checkTick(g) {
+  const cfg = S.config || {}, f = await cam.closestFace();
+  if (g !== S.gen || S.mode !== 'check') return;
+  const rows = [];
+  if (!f) rows.push(['Face', 'No face found', 'bad']);
+  else {
+    const q = Object.assign({ faceWidthRatio: f.widthRatio, score: f.score, yaw: f.yaw, roll: f.roll }, cam.quality(f)), p = L.enrollProblem(q, LIMITS);
+    const m = S.gallery.length ? L.bestMatch(await cam.describe(f), S.gallery, cfg.threshold || 0.45, cfg.margin || 0.06) : null;
+    if (g !== S.gen || S.mode !== 'check') return;
+    rows.push(['Picture', p ? TXT[p][0] : 'Good', p ? 'warn' : 'ok'], ['Face size', Math.round(f.widthRatio * 100) + '% of the picture'], ['Light on the face', Math.round(q.brightness) + ' (good: 55 to 215)'], ['Sharpness', Math.round(q.sharpness) + ' (good: over 25)']);
+    if (m) rows.push(['Closest person', m.staffId + ' ' + (S.byId[m.staffId] || {}).name + ' · distance ' + m.distance.toFixed(2) + (m.ok ? '' : m.reason === 'far' ? ' (too far: not recognised)' : ' (two people too alike)'), m.ok ? 'ok' : 'warn']);
+  }
+  const n = S.counts || { main: 0, photos: 0 };
+  rows.push(['Speed', 'finding ' + Math.round(cam.stats.detectMs) + ' ms · recognising ' + Math.round(cam.stats.recogMs) + ' ms · ' + S.backend], ['Camera', cam.stats.camRes], ['Internet', navigator.onLine ? 'Online' : 'Offline', navigator.onLine ? 'ok' : 'warn'],
+    ['Waiting to upload', n.main + ' punches and enrollments, ' + n.photos + ' photos'], ['App', 'v' + VERSION + ' · ' + S.gallery.length + ' faces' + (S.diag.reloadReason ? ' · last restart: ' + S.diag.reloadReason : '')]);
+  station.checkValues(rows);
+}
+const station = createStation({ S, setMode, showIdle, topBar, t2, restartApp, beginEnroll, saveEnroll, failConsole, showEnrolled, showStopped,
+  photoOf: (id) => { const p = S.byId[id]; return p && p.thumb ? `<img src="${esc(p.thumb)}" alt="">` : '<span>No photo here yet</span>'; } });
 
 // ---------- background jobs ----------
-let flushTimer = null;
-function flushSoon() { clearTimeout(flushTimer); flushTimer = setTimeout(() => net.flush().catch(handleNetError).finally(updateQueueChip), 300); }
-async function updateQueueChip() { const n = await queue.count(); const el = document.querySelector('[data-q]'); if (el) el.textContent = n ? n + ' waiting to sync' : ''; }
+let flushTimer = null, photoTimer = null, polling = false;
+const uploadPhotos = () => net.flushPhotos(() => navigator.onLine).catch(handleNetError).finally(updateQueueChip);
+function flushSoon() {
+  clearTimeout(flushTimer); flushTimer = setTimeout(() => net.flush(onEnroll).catch(handleNetError).finally(updateQueueChip), 200);
+  clearTimeout(photoTimer); photoTimer = setTimeout(uploadPhotos, 6000); // photos wait until the rush is over
+}
+async function updateQueueChip() { S.counts = await queue.counts(); const n = S.counts.main, el = document.querySelector('[data-q]'); if (el) el.textContent = n ? n + ' waiting to sync' : ''; }
+const doneCmd = () => { try { return localStorage.getItem('osc.k.cmd') || undefined; } catch (e) { return undefined; } };
 async function poll() {
-  if (!navigator.onLine) return;
+  if (!navigator.onLine || polling) return;
+  polling = true;
   try {
-    const r = await net.call('kiosk.poll', {});
-    if (r.facesVersion !== S.facesVersion) await sync();
-    if (r.enroll && !S.enroll && ['Requested', 'InProgress'].includes(r.enroll.status) && S.mode !== 'result') beginEnroll(r.enroll);
-    if (!r.enroll && S.enroll) { S.enroll = null; showIdle(); }
-  } catch (e) { handleNetError(e); }
+    const last = doneCmd(), r = await net.call('kiosk.poll', { done: last });
+    if (r.cmd && r.cmd.kind === 'restart' && r.cmd.id !== last) { // "Restart tablet app" in the console
+      try { localStorage.setItem('osc.k.cmd', r.cmd.id); } catch (e) { return; } // without this note it would restart again and again
+      return restartApp('restart asked from the console');
+    }
+    if (r.facesVersion !== S.facesVersion) sync();
+    const q = r.enroll, free = ['idle', 'scan', 'result'].indexOf(S.mode) >= 0 && !S.enroll;
+    if (q && free && !S.doneReq[q.reqId] && ['Requested', 'InProgress'].includes(q.status)) beginEnroll({ staffId: q.staffId, name: q.name, mode: q.mode, reqId: q.reqId, source: 'console' });
+    if (S.enroll && S.enroll.req.source === 'console' && (!q || q.reqId !== S.enroll.req.reqId)) station.close(); // cancelled in the console
+  } catch (e) { handleNetError(e); } finally { polling = false; }
 }
 async function heartbeat() {
   let battery = null, charging = null;
   try { if (navigator.getBattery) { const b = await navigator.getBattery(); battery = Math.round(b.level * 100); charging = b.charging; } } catch (e) { /* not available */ }
   try {
-    await net.call('kiosk.heartbeat', { battery, charging, queueSize: await queue.count(), cameraOk: cam.cameraOk(), appVersion: VERSION, backend: S.backend,
+    const n = await queue.counts();
+    await net.call('kiosk.heartbeat', { battery, charging, queueSize: n.main, cameraOk: cam.cameraOk(), appVersion: VERSION, backend: S.backend,
       lastPunchAt: S.lastPunchAt, userAgent: navigator.userAgent.slice(0, 180),
       diag: { uptimeMin: performance.now() / 60000, loopStalls: S.diag.loopStalls, camRestarts: S.diag.camRestarts, reloadReason: S.diag.reloadReason, recogMs: cam.stats.recogMs,
-        detectMs: cam.stats.detectMs, tensors: cam.tensors(), faces: S.gallery.length, camRes: cam.stats.camRes, punchMs: S.diag.punchMs, lastPunchMs: S.diag.lastPunchMs, punches: S.diag.punches, liveness: !!(S.config && S.config.liveness), lastLoopSec: S.loopAt ? (performance.now() - S.loopAt) / 1000 : null } });
+        detectMs: cam.stats.detectMs, tensors: cam.tensors(), faces: S.gallery.length, camRes: cam.stats.camRes, punchMs: S.diag.punchMs, lastPunchMs: S.diag.lastPunchMs, punches: S.diag.punches, liveness: !!(S.config && S.config.liveness), photoQ: n.photos, enrollQ: n.enroll, lastLoopSec: S.loopAt ? (performance.now() - S.loopAt) / 1000 : null } });
   } catch (e) { handleNetError(e); }
 }
 async function watchdog() {
   if (document.visibilityState !== 'visible') return; // the screen is off: nothing to check
   const now = performance.now();
+  station.idleCheck();
   // 1. the face loop must keep going round (it can get stuck inside the graphics chip after the screen sleeps)
   if (S.loopAt && now - S.loopAt > 20000 && now - S.visibleAt > 20000 && S.mode !== 'setup' && S.mode !== 'error') return restartApp('face loop stopped');
   // 2. the camera must deliver moving pictures
@@ -365,7 +495,9 @@ function everyMinute() {
   if (S.detectBase && det > Math.max(400, 3 * S.detectBase)) S.needReload = S.needReload || 'recognition slowed down';
   if (S.needReload && quiet) return restartApp(S.needReload);
   driftClock();
+  if (++minutes % 60 === 0 && swReg) swReg.update().catch(() => {}); // new app version? (installed when nobody is in front)
 }
+let minutes = 0, swReg = null;
 /** Screen back on, or the app brought to the front again: wake the camera and the loop. */
 async function resume(why) {
   if (document.visibilityState !== 'visible' || !started) return;
@@ -374,7 +506,7 @@ async function resume(why) {
   const hiddenFor = S.hiddenAt ? performance.now() - S.hiddenAt : 0; S.hiddenAt = 0;
   await cam.resumeVideo();
   if (!cam.cameraOk() || hiddenFor > 60000) { S.diag.camRestarts++; try { await cam.startCamera($('#cam')); } catch (e) { /* watchdog retries */ } }
-  if (!S.enroll && S.mode !== 'setup' && S.mode !== 'error') { resetPresence(); showIdle(); }
+  if (['idle', 'scan', 'result'].indexOf(S.mode) >= 0) { resetPresence(); showIdle(); }
   void why;
 }
 function driftClock() { const d = $('#drift'); if (d) d.style.transform = `translate(${Math.round((Math.random() - 0.5) * 30)}vw, ${Math.round((Math.random() - 0.5) * 30)}vh)`; }
@@ -394,8 +526,19 @@ async function keepAwake() {
 
 // ---------- start ----------
 let started = false;
+async function loadSaved() {
+  S.last = (await kv.get('last')) || {}; S.local = (await kv.get('local')) || {}; S.failed = (await kv.get('failed')) || {}; S.thumbs = (await kv.get('thumbs')) || {};
+  const open = (await queue.some(['enroll'], 500)).map((x) => x.id);
+  Object.keys(S.local).forEach((id) => { // times start again at 0 after a restart; an upload that is no longer waiting is on the server already
+    if (S.local[id].status === 'done') S.local[id].doneAt = -1; else if (open.indexOf(S.local[id].id) < 0) delete S.local[id];
+  });
+  const c = (await kv.get('srv')) || (await kv.get('sync')); // "sync": saved by kiosk 3.2
+  if (c) applySync(c, -2);
+}
 async function start() {
-  if (started) return; started = true;
+  if (started) { showIdle(); return; } // set up again after the tablet was removed in the console
+  started = true;
+  const tooLong = setTimeout(() => restartApp('start took too long'), 240000);
   try {
     showLoading(1, 6, 'Loading face models');
     S.backend = await cam.loadModels((n) => showLoading(n + 1, 6, 'Loading face models'));
@@ -405,21 +548,21 @@ async function start() {
     S.tensorBase = cam.tensors();
     cam.onGraphicsLost(() => restartApp('graphics reset by the tablet'));
   } catch (e) {
-    started = false;
+    started = false; clearTimeout(tooLong);
     return showFatal(e && e.name === 'NotAllowedError' ? 'Camera permission is blocked. Allow the camera for this site in Chrome settings.' : 'Could not start: ' + (e.message || e));
   }
   showLoading(6, 6, 'Getting staff list');
-  const cached = await kv.get('sync');
-  S.last = (await kv.get('last')) || {};
-  if (cached) applySync(cached);
-  await sync();
+  clearTimeout(tooLong);
+  if (!S.config) await loadSaved();
+  // v3.3: with a saved list the tablet is ready at once and asks the server afterwards; only the very first start waits
+  if (S.config) sync(); else await sync();
   if (!S.config) return showFatal('No staff list on this tablet yet and no internet. Connect to Wi-Fi.');
   keepAwake();
   showIdle();
   setInterval(poll, 15000); setInterval(heartbeat, 180000); setInterval(watchdog, 5000); setInterval(everyMinute, 60000);
-  setInterval(() => net.flush().catch(handleNetError).finally(updateQueueChip), 30000);
+  setInterval(() => net.flush(onEnroll).catch(handleNetError).then(uploadPhotos), 30000);
   setInterval(tickClock, 1000);
-  setInterval(() => { if (S.mode !== 'scan' && S.mode !== 'enroll') sync(); }, 30 * 60000);
+  setInterval(() => { if (S.mode === 'idle') sync(); }, 30 * 60000);
   heartbeat(); flushSoon(); poll();
   for (;;) {
     const t0 = performance.now();
@@ -428,7 +571,7 @@ async function start() {
     // one round must not take more than 8 seconds; a stuck round is abandoned (twice in a row = restart the app)
     const r = await Promise.race([tick().then(() => 'ok', (e) => { console.error(e); return 'error'; }), sleep(8000).then(() => 'stuck')]);
     if (r === 'stuck') {
-      S.diag.loopStalls++; S.stallsInRow++;
+      S.gen++; S.diag.loopStalls++; S.stallsInRow++;
       if (S.stallsInRow >= 2) { restartApp('face loop stuck'); return; }
       try { await cam.startCamera($('#cam')); S.diag.camRestarts++; } catch (e) { /* watchdog retries */ }
       continue;
@@ -445,8 +588,12 @@ window.addEventListener('focus', () => { if (S.loopAt && performance.now() - S.l
 document.addEventListener('pointerdown', unlockAudio, { passive: true });
 window.addEventListener('online', () => { flushSoon(); poll(); });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__kiosk = { S, showResult, showIdle, showScan, showSetup, t2, VERSION, face: cam.testHooks }; // used by the automated screen test
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) S.needReload = S.needReload || 'new app version'; }); // used when nobody is in front
+  navigator.serviceWorker.register('sw.js').then((r) => { swReg = r; }).catch(() => {});
+}
+window.__kiosk = { S, showResult, showIdle, showScan, showSetup, t2, VERSION, face: cam.testHooks, station, sync, poll, rebuild, queue }; // used by the automated screen test
 
 (async function boot() {
   const c = await net.loadCreds();

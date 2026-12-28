@@ -163,6 +163,63 @@ var KioskLogic = (function () {
     return descs.length > 0;
   }
 
+  /**
+   * v6.3 / kiosk 3.3: takes `need` pictures of ONE person. Starts again when another face appears, when the face jumps to another place
+   * or is lost for a moment (somebody else may have stepped in), and pauses while two people are close to the camera.
+   * add(sample) with {desc, cx, cy, w, sharp} (centre and width as a share of the picture width) -> 'ok' | 'changed' | 'full'
+   */
+  function Capture(need, opts) {
+    opts = opts || {};
+    var maxDist = opts.maxDist || 0.38, maxJump = opts.maxJump || 0.7, maxGapMs = opts.maxGapMs || 1200;
+    var list = [], lastSeen = 0, pos = null, best = -1;
+    function clear() { list = []; pos = null; best = -1; }
+    return {
+      /** Call for every picture, with the face position or null. True = the same face is still there. */
+      see: function (f, tMs) {
+        if (!f) { if (list.length && tMs - lastSeen > maxGapMs) { clear(); return false; } return true; }
+        var jumped = pos && (Math.hypot(f.cx - pos.cx, f.cy - pos.cy) > maxJump * Math.max(f.w, pos.w) || (lastSeen && tMs - lastSeen > maxGapMs));
+        pos = { cx: f.cx, cy: f.cy, w: f.w }; lastSeen = tMs;
+        if (jumped && list.length) { list = []; best = -1; return false; }
+        return true;
+      },
+      add: function (s) {
+        if (list.length && list.some(function (x) { return dist(x.desc, s.desc) > maxDist; })) { list = [s]; best = 0; return 'changed'; }
+        list.push(s); if (best < 0 || s.sharp > list[best].sharp) best = list.length - 1;
+        return list.length >= need ? 'full' : 'ok';
+      },
+      count: function () { return list.length; },
+      /** Index of the sharpest picture (its photo is shown for confirmation). */
+      best: function () { return best; },
+      samples: function () { return list.map(function (x) { return x.desc; }); },
+      reset: function () { clear(); lastSeen = 0; }
+    };
+  }
+
+  /** People who may not punch for the moment (just enrolled): until the time is over AND they have been out of view for `awayMs`. */
+  function Hold(awayMs) {
+    var h = {};
+    return {
+      add: function (id, untilMs) { h[id] = { until: untilMs, seen: untilMs }; },
+      /** Call when this person is recognised. True = do not punch. */
+      check: function (id, nowMs) {
+        var x = h[id]; if (!x) return false;
+        if (nowMs < x.until || nowMs - x.seen < awayMs) { x.seen = nowMs; return true; }
+        delete h[id]; return false;
+      }
+    };
+  }
+
+  /** Checks the kiosk PIN against the salted hash from the server ('pbkdf2-sha256$rounds$salt$hash'). subtle = crypto.subtle */
+  function checkPin(pin, stored, subtle) {
+    var p = String(stored || '').split('$');
+    if (p.length !== 4 || p[0] !== 'pbkdf2-sha256' || !pin) return Promise.resolve(false);
+    var bytes = function (b64) { var t = b64.replace(/-/g, '+').replace(/_/g, '/'); while (t.length % 4) t += '='; var b = atob(t), o = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) o[i] = b.charCodeAt(i); return o; };
+    var want = bytes(p[3]);
+    return subtle.importKey('raw', new TextEncoder().encode(String(pin)), 'PBKDF2', false, ['deriveBits'])
+      .then(function (k) { return subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(p[2]), iterations: parseInt(p[1], 10) }, k, 256); })
+      .then(function (buf) { var got = new Uint8Array(buf), d = got.length ^ want.length; for (var i = 0; i < got.length; i++) d |= got[i] ^ want[i]; return d === 0; });
+  }
+
   function uuid() {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
     var b = new Uint8Array(16); crypto.getRandomValues(b); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
@@ -185,7 +242,7 @@ var KioskLogic = (function () {
 
   return {
     dist: dist, bestMatch: bestMatch, Consensus: Consensus, isStrong: isStrong, decideType: decideType, ear: ear, pose: pose, Liveness: Liveness,
-    toGrey: toGrey, brightness: brightness, sharpness: sharpness, enrollProblem: enrollProblem, samplesConsistent: samplesConsistent,
+    toGrey: toGrey, brightness: brightness, sharpness: sharpness, enrollProblem: enrollProblem, samplesConsistent: samplesConsistent, Capture: Capture, Hold: Hold, checkPin: checkPin,
     uuid: uuid, round4: round4, packDescriptor: packDescriptor, parseSetupCode: parseSetupCode, elapsedText: elapsedText
   };
 })();

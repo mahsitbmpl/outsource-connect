@@ -48,6 +48,7 @@ async def main():
         await k.goto(BASE + '/kiosk/'); await k.wait_for_selector('#code')
         await k.fill('#code', code); await k.click('#setupForm button')
         await k.wait_for_function("document.body.dataset.mode==='idle'", timeout=120000)
+        await k.evaluate('window.__kiosk.sync()')  # v3.3 is ready before its first download; let that finish before adding the fake people
         await k.evaluate(SETUP)
 
         # 1. live-face check off, clear match: first look

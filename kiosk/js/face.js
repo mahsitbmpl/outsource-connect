@@ -46,14 +46,27 @@ export function onGraphicsLost(cb) {
 }
 export function tensors() { try { return faceapi.tf.memory().numTensors; } catch (e) { return 0; } }
 
-export async function startCamera(el) {
+let starting = null;
+/** Starts (or restarts) the camera. Only one start at a time: several repairs at once used to fight over the camera. */
+export function startCamera(el) {
+  if (!starting) starting = openCamera(el).finally(() => { starting = null; });
+  return starting;
+}
+/** The camera, or an error after 12 s (Android sometimes never answers after the screen was off). */
+function getCamera(want) {
+  let late = false;
+  const ask = navigator.mediaDevices.getUserMedia({ audio: false, video: want });
+  ask.then((s) => { if (late) s.getTracks().forEach((t) => t.stop()); }, () => {});
+  return Promise.race([ask, new Promise((_, no) => setTimeout(() => { late = true; no(new Error('The camera did not start')); }, 12000))]);
+}
+async function openCamera(el) {
   video = el;
   stopCamera();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } } });
+    stream = await getCamera({ facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } });
   } catch (e) {
     if (e && e.name === 'NotAllowedError') throw e;
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user' } });
+    stream = await getCamera({ facingMode: 'user' });
   }
   video.srcObject = stream;
   video.muted = true; video.playsInline = true;
@@ -94,12 +107,14 @@ export async function closestFace(quick) {
   all.sort((a, b) => b.detection.box.area - a.detection.box.area);
   const f = all[0], box = f.detection.box;
   const p = L.pose(f.landmarks.positions);
-  return { raw: f, box, score: f.detection.score, widthRatio: box.width / video.videoWidth, others: all.length - 1, ear: p.ear, yaw: p.yaw, roll: p.roll };
+  const W = video.videoWidth;
+  return { raw: f, box, score: f.detection.score, widthRatio: box.width / W, cx: (box.x + box.width / 2) / W, cy: (box.y + box.height / 2) / W,
+    others: all.length - 1, otherRatio: all.length > 1 ? all[1].detection.box.width / box.width : 0, ear: p.ear, yaw: p.yaw, roll: p.roll };
 }
 
 /** 128-number face descriptor of the aligned face. */
 export async function describe(face) {
-  if (testHooks.desc) return testHooks.desc;
+  if (testHooks.desc) return typeof testHooks.desc === 'function' ? testHooks.desc() : testHooks.desc;
   const t0 = performance.now();
   const crops = await faceapi.extractFaces(video, [face.raw.alignedRect]);
   const d = await faceapi.computeFaceDescriptor(crops[0]);
@@ -110,6 +125,7 @@ export async function describe(face) {
 
 /** Brightness and sharpness of the face area (for enrollment quality checks). */
 export function quality(face) {
+  if (testHooks.face) return { brightness: 130, sharpness: 100 };
   const b = face.box, size = 96;
   work.width = size; work.height = size;
   wctx.drawImage(video, b.x, b.y, b.width, b.height, 0, 0, size, size);
@@ -125,10 +141,11 @@ export function snapshot(width, q) {
   return work.toDataURL('image/jpeg', q || 0.6);
 }
 /** Square face thumbnail with a margin (for the result screen and the console). */
-export function thumbnail(face, size) {
-  const b = face.box, m = b.width * 0.35;
+export function thumbnail(face, size, margin, q) {
+  if (!face || !isFinite(face.box.x) || !isFinite(face.box.y)) return snapshot(size || 160, q || 0.6);
+  const b = face.box, m = b.width * (margin || 0.35);
   const x = Math.max(0, b.x - m), y = Math.max(0, b.y - m * 1.2), s = Math.min(video.videoWidth - x, video.videoHeight - y, b.width + 2 * m);
   work.width = size || 128; work.height = size || 128;
   wctx.drawImage(video, x, y, s, s, 0, 0, work.width, work.height);
-  return work.toDataURL('image/jpeg', 0.75);
+  return work.toDataURL('image/jpeg', q || 0.75);
 }

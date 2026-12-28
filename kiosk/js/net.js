@@ -39,17 +39,19 @@ function b64url(buf) {
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function post(body) {
+async function post(body, limitMs) {
   const url = (window.OSC_CONFIG || {}).apiUrl;
   if (!url || url.indexOf('https://') !== 0) throw new NetError('CONFIG', 'Server address missing in config.js');
   const t0 = performance.now();
-  let res;
+  // v6.3: every request has a time limit. Before, one answer that never came blocked all later uploads until the app was reopened.
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), limitMs || 40000);
+  let out, t1;
   try {
-    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow', cache: 'no-store' });
-  } catch (e) { throw new NetError('NETWORK', 'Offline'); }
-  const t1 = performance.now();
-  let out;
-  try { out = await res.json(); } catch (e) { throw new NetError('NETWORK', 'Bad reply'); }
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow', cache: 'no-store', signal: stop.signal });
+    t1 = performance.now();
+    out = await res.json();
+  } catch (e) { throw new NetError('NETWORK', stop.signal.aborted ? 'The server did not answer in time' : 'Offline'); }
+  finally { clearTimeout(timer); }
   if (out.serverTime) noteServerTime(out.serverTime, t0, t1);
   if (!out.ok) throw new NetError(out.error.code, out.error.message);
   return out.data;
@@ -59,7 +61,7 @@ async function post(body) {
 export const ping = () => post({ action: 'ping', data: {} });
 
 /** Signed call: HMAC-SHA256 over deviceId, time, nonce, action and the exact payload text. */
-export async function call(action, data) {
+export async function call(action, data, limitMs) {
   if (!creds) throw new NetError('NO_DEVICE', 'Tablet not set up');
   if (!anchor) { try { await ping(); } catch (e) { /* use stored offset */ } }
   const payload = JSON.stringify(data || {});
@@ -67,33 +69,64 @@ export async function call(action, data) {
   const nonce = crypto.getRandomValues(new Uint32Array(4)).join('-');
   const msg = [creds.deviceId, ts, nonce, action, payload].join('\n');
   const sig = b64url(await crypto.subtle.sign('HMAC', key, enc.encode(msg)));
-  return post({ action, device: { id: creds.deviceId, ts, nonce, sig }, payload });
+  return post({ action, device: { id: creds.deviceId, ts, nonce, sig }, payload }, limitMs);
 }
 
 // ---------- queue upload ----------
-let flushing = false;
-/** Sends queued punches / unrecognised photos / enroll messages. Idempotent: the server ignores ids it already has. */
-export async function flush(onResult) {
-  if (flushing || !creds) return;
-  flushing = true;
+const TRY_LATER = ['NETWORK', 'BUSY', 'INTERNAL', 'CLOCK', 'REPLAY', 'SETUP', 'NO_DEVICE', 'CONFIG', 'DEVICE_AUTH', 'DEVICE_REVOKED'];
+const later = (e) => TRY_LATER.indexOf(e.code) >= 0 || !e.code;
+let busyMain = false, busyPhotos = false;
+/**
+ * Punches first, then enrollments. Safe to repeat: the server ignores ids it already has.
+ * onEnroll(item, {status, message}) is called when an enrollment was accepted or refused.
+ */
+export async function flush(onEnroll) {
+  if (busyMain || !creds) return;
+  busyMain = true;
   try {
     for (;;) {
-      const items = await queue.all();
-      if (!items.length) break;
-      const punches = items.filter((i) => i.kind === 'punch').slice(0, 8);
-      const other = items.filter((i) => i.kind !== 'punch').slice(0, 2);
+      const punches = await queue.some(['punch'], 10);
       if (punches.length) {
-        const r = await call('kiosk.punch', { punches: punches.map((p) => p.payload) });
+        const r = await call('kiosk.punch', { punches: punches.map((p) => p.payload) }, 60000);
         const done = r.results.filter((x) => x.done).map((x) => x.punchId);
         await queue.remove(done);
-        if (onResult) onResult(r);
         if (done.length < punches.length) { await queue.bump(punches.map((p) => p.id).filter((id) => done.indexOf(id) < 0)); break; }
+        continue;
       }
-      for (const it of other) {
-        await call('kiosk.unrecognised', it.payload);
-        await queue.remove([it.id]);
-      }
-      if (!punches.length && !other.length) break;
+      const it = (await queue.some(['enroll', 'enrollFail'], 1))[0];
+      if (!it) break;
+      let res;
+      try { res = await call(it.kind === 'enroll' ? 'kiosk.enrollDirect' : 'kiosk.enrollFail', it.payload, 60000); }
+      catch (e) { if (later(e)) throw e; res = { status: 'Failed', message: e.message }; } // refused for good: do not send it for ever
+      await queue.remove([it.id]);
+      if (it.kind === 'enroll' && onEnroll) await onEnroll(it, res);
     }
-  } finally { flushing = false; }
+  } finally { busyMain = false; }
+}
+/** Photos: small groups, only while nothing more important waits. mayGo() is asked before each group. */
+export async function flushPhotos(mayGo) {
+  if (busyPhotos || !creds) return;
+  busyPhotos = true;
+  try {
+    while (!mayGo || mayGo()) {
+      const main = await queue.some(['punch', 'enroll'], 1);
+      if (main.length) break;
+      const items = await queue.some(['photo', 'unrec'], 3);
+      if (!items.length) break;
+      const photos = items.filter((x) => x.kind === 'photo'), other = items.find((x) => x.kind === 'unrec');
+      if (photos.length) {
+        const r = await call('kiosk.photos', { photos: photos.map((x) => x.payload) }, 60000);
+        const done = photos.filter((x) => r.done.indexOf(x.payload.punchId) >= 0).map((x) => x.id);
+        await queue.remove(done);
+        const rest = photos.filter((x) => done.indexOf(x.id) < 0);
+        await queue.remove(rest.filter((x) => x.tries >= 20).map((x) => x.id)); // give up on one photo, never on a punch
+        await queue.bump(rest.filter((x) => x.tries < 20).map((x) => x.id));
+        if (!done.length) break;
+      } else {
+        try { await call('kiosk.unrecognised', other.payload, 60000); } catch (e) { if (later(e)) throw e; }
+        await queue.remove([other.id]);
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  } finally { busyPhotos = false; }
 }
