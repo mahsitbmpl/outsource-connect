@@ -8,10 +8,10 @@ const timeOf = (iso) => OSC.fmtDateTime(iso).slice(12);
 
 // ---------- enrollment (opened from the staff page) ----------
 const STEP_TEXT = {
-  Requested: 'Waiting for the tablet to pick it up (up to 15 seconds)…',
-  InProgress: 'The tablet is taking 5 photos. Ask the person to look straight at the camera.',
+  Requested: 'Waiting for the tablet to pick it up (up to 15 seconds). The tablet must show its clock screen…',
+  InProgress: 'The tablet is taking 5 pictures. Then somebody at the tablet compares the photo with the name and presses "Yes, save".',
   Captured: 'Photos taken. Test punch: the person looks at the camera once more.',
-  Done: 'Face enrolled. The test punch was not counted as attendance.',
+  Done: 'Face enrolled. This was not counted as attendance.',
   Failed: 'Enrollment stopped.', Cancelled: 'Cancelled.'
 };
 export async function startEnroll(staff, mode, onDone) {
@@ -29,7 +29,8 @@ export async function startEnroll(staff, mode, onDone) {
   };
   dialog({
     title: (mode === 'sample' ? 'Add another sample · ' : 'Enroll face · ') + staff.displayName, submitLabel: 'Close', noCancel: true,
-    body: `<p>The tablet now shows <b>"Enrolling: ${esc(staff.displayName)}, ${esc(staff.staffId)}"</b>. The person stands in front of it, without cap or mask, and looks straight at the camera.</p>
+    body: `<p>The tablet now shows <b>"Enrolling: ${esc(staff.displayName)}, ${esc(staff.staffId)}"</b>. The person stands in front of it, without cap or mask, and looks straight at the camera. Nobody else stands close.</p>
+      <p style="color:var(--muted);font-size:12px">For many people, use the tablet itself: hold the top-left corner for a second, enter the kiosk PIN, then Enroll faces. It is much faster.</p>
       <div id="enrSt" style="margin-top:12px"></div><button type="button" class="btn ghost" id="enrCancel" style="margin-top:10px">${icon('circle-x')}Cancel enrollment</button>`,
     onOpen: (form) => {
       render(req);
@@ -47,7 +48,9 @@ export async function tabletView(c) {
   const list = await apiFast('devices.list');
   const active = list.filter((d) => d.active);
   c.innerHTML = `<div class="row"><span style="color:var(--muted)">Status is sent by the tablet every 3 minutes.</span><span class="sp"></span>
-      <button class="btn ghost" id="rf">${icon('history')}Refresh</button>${isAdmin() ? `<button class="btn primary" id="add">${icon('plus')}Add tablet</button>` : ''}</div>
+      <button class="btn ghost" id="rf">${icon('history')}Refresh</button><button class="btn ghost" id="fchk">${icon('scan-face')}Check enrolled faces</button>${isAdmin() ? `<button class="btn ghost" id="pin">${icon('key-round')}Set kiosk PIN</button>` : ''}${isAdmin() ? `<button class="btn primary" id="add">${icon('plus')}Add tablet</button>` : ''}</div>
+    ${active.length ? `<div class="note${active[0].pinSet ? '' : ' warn'}">${icon('scan-face')}<span>${active[0].pinSet ? '<b>On the tablet:</b> hold the top-left corner of the clock screen for a second, then enter the kiosk PIN. The menu has Enroll faces, Camera check and Restart app. The Android lock PIN is not needed for these.'
+      : '<b>No kiosk PIN is set.</b> ' + (isAdmin() ? 'Set one now with "Set kiosk PIN"' : 'Ask the Admin to set one') + ': it opens the tablet menu (Enroll faces, Camera check, Restart app).'}</span></div><div id="fres"></div>` : ''}
     ${active.length ? `<div class="grid g2">${active.map((d) => `<div class="card"><div class="row"><b style="font-size:16px">${esc(d.name)}</b><span class="pill neu">${esc(d.deviceId)}</span><span class="sp"></span>
         ${d.online ? '<span class="pill ok">Online</span>' : `<span class="pill bad">${icon('triangle-alert')}Silent</span>`}</div>
         <dl class="kv" style="margin-top:12px"><dt>Last seen</dt><dd>${esc(ago(d.minutesSinceSeen))}</dd>
@@ -58,11 +61,29 @@ export async function tabletView(c) {
         <dt>App version</dt><dd>${esc(d.appVersion || '—')} ${d.backend ? '· ' + esc(d.backend) : ''}</dd></dl>
         ${d.diag ? `<div class="diag"><b>Health of the face app</b> (since it last started)<br>Running ${esc(d.diag.uptimeMin != null ? Math.round(d.diag.uptimeMin) + ' min' : '—')} · recognition ${esc(d.diag.recogMs != null ? Math.round(d.diag.recogMs) + ' ms' : '—')} · detection ${esc(d.diag.detectMs != null ? Math.round(d.diag.detectMs) + ' ms' : '—')} · camera ${esc(d.diag.camRes || '—')}<br>
           ${d.diag.punches ? `Face to punch: ${esc((d.diag.punchMs / 1000).toFixed(1))} s on average (last ${esc((d.diag.lastPunchMs / 1000).toFixed(1))} s, ${esc(d.diag.punches)} punches) · live-face check ${d.diag.liveness ? 'on' : 'off'}<br>` : ''}
+          ${d.diag.photoQ || d.diag.enrollQ ? `Still uploading: ${esc(d.diag.photoQ || 0)} photos, ${esc(d.diag.enrollQ || 0)} enrollments<br>` : ''}
           Self-repairs: ${esc(d.diag.loopStalls || 0)} stuck loop, ${esc(d.diag.camRestarts || 0)} camera restart${d.diag.reloadReason ? ' · last restart: ' + esc(d.diag.reloadReason) : ''}</div>` : ''}
-        ${isAdmin() ? `<div class="formbar"><button class="btn ghost sm" data-revoke="${esc(d.deviceId)}">${icon('ban')}Remove tablet</button></div>` : ''}</div>`).join('')}</div>`
+        <div class="formbar"><button class="btn ghost sm" data-restart="${esc(d.deviceId)}">${icon('refresh-cw')}Restart tablet app</button>${isAdmin() ? `<button class="btn ghost sm" data-revoke="${esc(d.deviceId)}">${icon('ban')}Remove tablet</button>` : ''}</div></div>`).join('')}</div>`
       : `<div class="card">${emptyState('tablet-smartphone', 'No tablet is set up yet.' + (isAdmin() ? ' Click "Add tablet" to get a setup code.' : ' Ask the Admin to add one.'))}</div>`}
     ${list.some((d) => !d.active) ? `<div class="card"><h3>Removed tablets</h3>${list.filter((d) => !d.active).map((d) => `<div>${esc(d.deviceId)} · ${esc(d.name)}</div>`).join('')}</div>` : ''}`;
   $('#rf').onclick = () => { forceFresh(['devices.list']); tabletView(c); };
+  $('#fchk').onclick = () => faceCheck();
+  const pin = $('#pin');
+  if (pin) pin.onclick = async () => {
+    const r = await dialog({ title: 'Set kiosk PIN', submitLabel: 'Save PIN',
+      body: `<p>This PIN opens the menu on the tablet (Enroll faces, Camera check, Restart app). Give it to the Ops manager. It is <b>not</b> the Android lock PIN, so choose a different one. It works for all tablets, about 15 seconds after saving.</p>
+        <div class="form" style="margin-top:12px">${field('pin', 'New PIN (4 to 8 digits)', { type: 'password', required: true, attrs: 'inputmode="numeric" maxlength="8" autocomplete="new-password"' })}${field('pin2', 'The same PIN again', { type: 'password', required: true, attrs: 'inputmode="numeric" maxlength="8" autocomplete="new-password"' })}</div>`,
+      onSubmit: (form) => { const d = formData(form); if (d.pin !== d.pin2) throw new Error('The two PINs are not the same'); return api('devices.setPin', { pin: d.pin }); } });
+    if (r) { toast('Kiosk PIN saved'); tabletView(c); }
+  };
+  $$('[data-restart]', c).forEach((b) => {
+    b.onclick = async () => {
+      const r = await dialog({ title: 'Restart the tablet app?', submitLabel: 'Restart',
+        body: '<p>The app on the tablet restarts within about 15 seconds and is ready again a few seconds later. Punches waiting on the tablet are kept.</p><p style="color:var(--muted);font-size:12px">This works while the app is open and online. If the tablet shows as Silent, or the app is closed, it must be opened at the tablet.</p>',
+        onSubmit: () => api('devices.restart', { deviceId: b.dataset.restart }) });
+      if (r) toast('Restart sent to the tablet');
+    };
+  });
   const add = $('#add');
   if (add) add.onclick = async () => {
     const r = await dialog({ title: 'Add tablet', submitLabel: 'Create setup code', body: `<div class="form">${field('name', 'Tablet name', { value: 'Lobby tablet', required: true })}</div>`,
@@ -83,11 +104,32 @@ export async function tabletView(c) {
   });
 }
 
+// ---------- check for mix-ups ----------
+async function faceCheck() {
+  const box = $('#fres'); if (!box) return;
+  box.innerHTML = `<div class="card">${skeleton(3)}</div>`;
+  let r; try { r = await api('face.check', {}); } catch (e) { box.innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+  const who = (p) => `<span class="av sm" data-th="${esc(p.staffId)}">${icon('scan-face')}</span><a href="#/staff/${esc(p.staffId)}"><b>${esc(p.name)}</b></a> <span class="tnum" style="color:var(--muted)">${esc(p.staffId)}</span>`;
+  const part = (title, help, rows) => rows.length ? `<h3 style="margin-top:16px">${title} (${rows.length})</h3><p style="color:var(--muted);font-size:12px">${help}</p><div class="tablebox"><table class="t"><tbody>${rows.join('')}</tbody></table></div>` : '';
+  box.innerHTML = `<div class="card"><h3>Check of ${esc(r.people)} enrolled people</h3>
+    ${r.pairs.length + r.mixed.length + r.early.length ? '' : `<div class="note">${icon('circle-check')}<span>No mix-ups found.</span></div>`}
+    ${part('Faces that are too alike', 'Compare the two photos. The same person twice: enroll the right person again on the tablet. Two different people (for example brothers): add more pictures for both.', r.pairs.map((p) => `<tr><td>${who(p.a)}</td><td>${who(p.b)}</td><td class="n">${esc(p.distance.toFixed(2))}</td><td>${p.same ? '<span class="pill bad">Tablet can confuse them</span>' : '<span class="pill warn">Close</span>'}</td></tr>`))}
+    ${part('Pictures of one person that differ', 'Perhaps two people were in front of the tablet. Enroll this person again.', r.mixed.map((p) => `<tr><td>${who(p.a)}</td><td class="n">${esc(p.distance.toFixed(2))}</td></tr>`))}
+    ${part('Punches right after enrolling', 'Made within 2 minutes after the face was enrolled, probably by accident. If the duty is wrong, correct or ignore it on the Exceptions page.', r.early.map((p) => `<tr><td>${who(p.a)}</td><td>${esc(p.type)}</td><td class="tnum nw">${esc(OSC.fmtDateTime(p.at))}</td></tr>`))}</div>`;
+  $$('[data-th]', box).forEach((el) => { apiFast('face.thumb', { staffId: el.dataset.th }).then((t) => { if (t.thumb) el.innerHTML = `<img src="${esc(t.thumb)}" alt="">`; }).catch(() => {}); });
+}
+
 // ---------- photos ----------
+const seenPhotos = new Map(); // photos opened since this page was loaded (the last 80); never written to the computer
+async function photoUrl(args) {
+  const key = args.unrecId || args.punchId;
+  if (!seenPhotos.has(key)) { seenPhotos.set(key, (await api('punches.photo', args)).dataUrl); if (seenPhotos.size > 80) seenPhotos.delete(seenPhotos.keys().next().value); }
+  return seenPhotos.get(key);
+}
 async function showPhoto(title, args) {
   dialog({ title, submitLabel: 'Close', noCancel: true, body: '<div id="ph" style="min-height:200px;display:grid;place-items:center">Loading photo…</div>',
     onOpen: async (form) => {
-      try { const r = await api('punches.photo', args); $('#ph', form).innerHTML = `<img src="${esc(r.dataUrl)}" alt="Photo" style="max-width:100%;border-radius:10px">`; }
+      try { const url = await photoUrl(args); $('#ph', form).innerHTML = `<img src="${esc(url)}" alt="Photo" style="max-width:100%;border-radius:10px">`; }
       catch (e) { $('#ph', form).textContent = e.message; }
     } });
 }

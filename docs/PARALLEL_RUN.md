@@ -6,6 +6,7 @@ Run the new system **and** the paper register side by side for one full calendar
 
 - [ ] Every active staff member is in **Staff**, with the correct department, designation and company.
 - [ ] Every face is enrolled, and each person has done one test punch.
+- [ ] **Tablet → Check enrolled faces** shows no mix-ups, and somebody has looked through all photos once.
 - [ ] Rate cards for every department and designation are entered, with the right effective date.
 - [ ] Penalties and deductions will be entered in the system **and** written in the register, as usual.
 - [ ] The Ops manager and HK, SS and SC supervisors have read the Ops Manager manual.

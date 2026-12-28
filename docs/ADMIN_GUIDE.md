@@ -11,7 +11,7 @@ The deployment steps for each phase are in `PHASE1_DEPLOY.md` to `PHASE6_DEPLOY.
 |---|---|---|
 | Data (all tabs) | Google Sheet "OutSource Connect" in the owner's Google Drive | Owner only (keep sharing **Restricted**) |
 | Server code | Extensions → Apps Script inside that Sheet (`Code.gs`) | Owner |
-| Photos, bills, backups, archives | Drive folder **OutSource Connect Data** (Photos, Unrecognised, Month packs, Backups) | Owner only |
+| Photos, bills, backups, archives | Drive folder **OutSource Connect Data** (Photos, Unrecognised, Faces, Month packs, Backups) | Owner only |
 | Tablet secret, Drive folder IDs, job state | Apps Script → Project settings → **Script properties** | Owner. These are **not** in backups (see section 5). |
 | Console and kiosk websites | GitHub repository → GitHub Pages | Public code; no data and no secrets |
 
@@ -70,6 +70,7 @@ Face-matching settings (strictness, margin, liveness) are in **Settings**. Chang
 
 **Not in the backup (keep these safely on paper or in a password manager):**
 - The tablet's setup code. If it is lost, use **Tablet → Remove tablet** and then **Add tablet** to get a new one.
+- Face photos (Drive → OutSource Connect Data → Faces) and punch photos. Recognition does not need them: the face numbers are in the backup.
 - Script properties: the tablet secret, Drive folder IDs and job state. If the whole Apps Script project is lost, run setup again in a new Sheet, restore the data (below), then add the tablet again.
 
 **Restore (when data was damaged or deleted by mistake):**
@@ -135,7 +136,7 @@ If **Sheet size** goes above 60%, lower *dataKeepYears* to 1 in December, or ask
 2. Paste the new `Code.gs` into Apps Script and save. Reload the Sheet and run **1. Run setup**. This is safe to repeat: it only adds tabs, columns and settings.
 3. Choose **Deploy → Manage deployments → pencil → New version → Deploy**. The web address stays the same.
 4. Upload the new website files to GitHub. **Never upload** `console/config.js` or `kiosk/config.js` over your own copies; the release zips leave them out.
-5. Press **Ctrl+F5** in the console. On the tablet, unpin the app, close it, reopen it and pin it again.
+5. Press **Ctrl+F5** in the console. The tablet downloads the new version by itself and restarts when nobody is in front (from kiosk 3.3). To hurry it: **Tablet → Restart tablet app**, twice.
 6. Check **System health** and run **Speed check**.
 
 ---
@@ -153,6 +154,10 @@ If **Sheet size** goes above 60%, lower *dataKeepYears* to 1 in December, or ask
 | Lock button missing | Month not over, open items, or already locked | Read the yellow box on Month-end pack. |
 | Bill shows "NO RATE" | No rate card for that designation and date | Companies & rates → Add rate with the right effective date. |
 | Tablet "not registered" | The tablet was removed in the console | Tablet → Add tablet; type the new setup code on the tablet. |
+| Tablet app stuck | Network or camera problem | **Tablet → Restart tablet app** (within about 15 seconds, while the app is open and online), or tablet menu → Restart app. Send IT the "last restart" text from the Tablet page. |
+| Kiosk PIN forgotten, or known to too many people | | **Tablet → Set kiosk PIN**. The new one works about 15 seconds later. After 5 wrong PINs the tablet menu locks for 2 minutes, then longer each time. |
+| Photo "has not arrived from the tablet yet" | Punches are sent first, photos later | Try again in a few minutes. The Tablet page shows how many are still uploading. |
+| Two people mixed up by the tablet | Same face saved under two names | **Tablet → Check enrolled faces**, then enroll the right person again on the tablet. |
 | Photo "removed after the retention period" | Older than photoRetentionDays (180) | Expected. Change the setting if longer is needed (uses more Drive space). |
 | Tamper check problem | Someone edited the Sheet by hand | Section 6. |
 | "The system is busy" | Two heavy actions at the same moment | Wait 10 seconds and try again. |

@@ -51,3 +51,11 @@
 ## v6.2 note (07-Dec-2026)
 - Remembered console pages (browser storage) now stay after the session expires, so the next sign-in shows them at once. They are removed on **Sign out**, and when a different user signs in on that computer. A new sign-in is still needed before any data is fetched or changed. **Shared PCs: always use Sign out.**
 - The kiosk test hooks (`testHooks.face/desc/hang`) are only reachable from the page's own script context. They cannot be set over the network and do not change what the server accepts. Every punch is still signed by the tablet's secret and saved with its photo.
+
+## v6.3 note (26-Dec-2026)
+- **Kiosk PIN:** 4 to 8 digits, set by the Admin. The server and the tablet hold only a salted PBKDF2 hash (20,000 rounds). After 5 wrong tries the menu locks for 2, 4, 8 … 60 minutes. A short PIN protects against passers-by, not against somebody with full technical access to the unlocked tablet, so the Android lock (screen pinning) stays in place.
+- **What the PIN allows:** enrolling or replacing a face, camera check, restart. Every enrollment is in the audit log as "tablet TAB1", so the log shows the tablet and time, not which person knew the PIN. Give the PIN to as few people as possible.
+- **Enrollment without the server's go-ahead first:** a face saved on the tablet works there at once and is checked by the server afterwards (same face under another name, person still active, pictures of one person). If the server refuses, the tablet removes it and shows why.
+- **Staff list on the tablet:** now all active staff (ID, name, department, designation), not only enrolled people. No mobile number, date of birth or company.
+- **Face photos** are private files in Drive (OutSource Connect Data → Faces), deleted with the face data after exit. They are **not** inside the weekly Sheet backup; the face numbers are.
+- **Restart command:** can only restart the app. Admin and Ops manager may send it; it is audited and expires after 10 minutes.

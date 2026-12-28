@@ -82,7 +82,7 @@ var Health = (function () {
     time('Duties for this month', function () { DutyEngine.list(today.slice(0, 8) + '01', today, {}); });
     time('Exceptions list', function () { DutyEngine.exceptions('Open'); });
     time('Month-end pack overview (' + OSC.fmtMonth(prev) + ')', function () { MonthEnd.status(prev); });
-    time('Tablet start-up data', function () { Kiosk.sync({ deviceId: 'SPEED' }, {}); });
+    time('Tablet start-up data', function () { Kiosk.sync({ deviceId: 'SPEED' }, { v3: true }); });
     return { at: Clock.now(), results: out };
   }
   return { check: check, integrity: integrity, speed: speed, addRuntime: addRuntime, runtimeToday: runtimeToday };

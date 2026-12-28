@@ -1,7 +1,7 @@
 /* ===== 00 Config: app constants and sheet schema ===== */
 var APP = {
   name: 'OutSource Connect',
-  version: '6.2.0',
+  version: '6.3.0',
   tz: 'Asia/Kolkata',
   roles: { ADMIN: 'ADMIN', OPS: 'OPS' }
 };
@@ -28,7 +28,10 @@ var SCHEMA = {
   Heartbeats: { log: true, cols: [['at', 'datetime'], ['deviceId', 'str'], ['battery', 'num'], ['charging', 'bool'], ['queueSize', 'num'], ['cameraOk', 'bool'], ['appVersion', 'str'], ['note', 'str']] },
   EnrollRequests: { key: 'reqId', cols: [['reqId', 'str'], ['staffId', 'str'], ['mode', 'str'], ['status', 'str'], ['requestedBy', 'str'], ['requestedAt', 'datetime'], ['updatedAt', 'datetime'], ['deviceId', 'str'], ['message', 'str']] },
   FaceData: { key: 'faceId', cols: [['faceId', 'str'], ['staffId', 'str'], ['descriptors', 'json'], ['samples', 'num'], ['quality', 'json'], ['source', 'str'], ['status', 'str'], ['reqId', 'str'], ['createdAt', 'datetime'], ['activatedAt', 'datetime'], ['disabledAt', 'datetime'], ['note', 'str']] },
-  FaceThumbs: { key: 'staffId', cols: [['staffId', 'str'], ['thumb', 'str'], ['updatedAt', 'datetime']] },
+  // v6.3: face photos are files in Drive (folder Faces); `thumb` only holds photos not moved yet
+  FaceThumbs: { key: 'staffId', cols: [['staffId', 'str'], ['thumb', 'str'], ['updatedAt', 'datetime'], ['fileId', 'str']] },
+  // v6.3: the tablet sends a punch first and its photo later; this tab links the two (the punch row itself is never edited)
+  PunchPhotos: { key: 'punchId', cols: [['punchId', 'str'], ['at', 'datetime'], ['fileId', 'str']] },
   StaffState: { key: 'staffId', cols: [['staffId', 'str'], ['lastPunchId', 'str'], ['lastType', 'str'], ['lastAt', 'datetime']] },
   UnrecognisedFaces: { key: 'unrecId', cols: [['unrecId', 'str'], ['at', 'datetime'], ['deviceId', 'str'], ['photoFileId', 'str'], ['bestStaffId', 'str'], ['bestDistance', 'num'], ['status', 'str'], ['resolvedBy', 'str'], ['resolvedAt', 'datetime'], ['note', 'str']] }
 };

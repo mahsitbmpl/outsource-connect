@@ -89,7 +89,7 @@ var Jobs = (function () {
     return { recalculatedFrom: from, duties: r.duties, openItems: r.exceptions, oldSessionsRemoved: n };
   }
   function retention() {
-    var out = { photoFolders: 0, faces: 0 }, keep = Settings.int('photoRetentionDays'), cutoff = OSC.addDays(Clock.today(), -keep), P = props();
+    var out = { photoFolders: 0, faces: 0, photoLinks: 0 }, keep = Settings.int('photoRetentionDays'), cutoff = OSC.addDays(Clock.today(), -keep), P = props();
     ['PHOTOS', 'UNRECOGNISED'].forEach(function (kind) {
       var id = P.getProperty('DRIVE_' + kind + '_ID'); if (!id) return;
       var it = DriveApp.getFolderById(id).getFolders();
@@ -98,11 +98,14 @@ var Jobs = (function () {
         if (/^\d{4}-\d{2}$/.test(name) && MonthEnd.lastDay(name) < cutoff) { f.setTrashed(true); P.deleteProperty('DRIVE_' + kind + '_' + name); out.photoFolders++; }
       }
     });
+    // links to punch photos that are gone now (whole months, like the folders)
+    out.photoLinks = withLock(function () { return Db.dropOld('PunchPhotos', 'at', cutoff.slice(0, 7) + '-01'); });
     // face data of people who left more than N days ago
     var faceCut = OSC.addDays(Clock.today(), -Settings.int('faceDeleteDaysAfterExit')), gone = {};
     Db.all('Staff').forEach(function (s) { if (s.status === 'Exited' && s.exitDate && s.exitDate < faceCut) gone[s.staffId] = 1; });
     withLock(function () {
       Db.where('FaceData', function (f) { return gone[f.staffId] && f.status !== 'Deleted'; }).forEach(function (f) { Db.update('FaceData', f.faceId, { descriptors: '', status: 'Deleted', note: 'Deleted ' + Clock.today() + ' (retention)' }); out.faces++; });
+      Db.where('FaceThumbs', function (t) { return gone[t.staffId] && t.fileId; }).forEach(function (t) { Kiosk.trashFile(t.fileId); });
       Db.deleteWhere('FaceThumbs', function (t) { return gone[t.staffId]; });
     });
     return out;
@@ -179,6 +182,8 @@ function processPunchesJob() {
   try { DutyEngine.processNew(); } catch (e) { console.error('processNew failed: ' + (e && e.stack || e)); }
   Db.reset();
   var ran = Jobs.tick(t0);
+  // v6.3: move face photos saved by older versions out of the Sheet, a few per run
+  try { Kiosk.moveThumbs(8); } catch (e) { console.error('moving face photos failed: ' + e); }
   // v6.2: prepare again the pages people opened recently, so the next click is instant. Small time budget, and skipped
   // when today's automatic run time is already past half of Google's daily allowance.
   try { if (Health.runtimeToday() < RUNTIME_LIMIT_MIN * 60000 * 0.5) Speed.warm(8000); } catch (e) { console.error('warm failed: ' + e); }

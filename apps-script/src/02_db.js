@@ -75,7 +75,7 @@ var Db = (function () {
   function cacheKey(table) { return 'tbl:' + table; }
   /* Data version: changes after every save, so remembered answers (RESULT_CACHE in 16_speed.js) are never served stale.
    * Tables that change all the time but do not affect the console pages are left out. */
-  var QUIET_TABLES = ['Sessions', 'LoginLog', 'Heartbeats', 'EmailLog', 'JobLog', 'Devices'];
+  var QUIET_TABLES = ['Sessions', 'LoginLog', 'Heartbeats', 'EmailLog', 'JobLog', 'Devices', 'PunchPhotos', 'EnrollRequests'];
   /* v6.2: what the tablet sends in (punches, the per-person last punch, unrecognised faces) changes only INTAKE_VER,
    * so a punch no longer throws away every remembered page: only pages that show raw punches are recomputed
    * (see Speed.INTAKE_READERS). Duties change only when the 5-minute job processes the punches (that changes DATA_VER). */
@@ -114,6 +114,41 @@ var Db = (function () {
       if (json.length < 90000) { try { cache.put(cacheKey(table), json, 21600); } catch (e) { /* ignore */ } }
     }
     return rows;
+  }
+  /** v6.3: all rows without the big columns named in `skip` (for example the face numbers). Not remembered, read only. */
+  function light(table, skip) {
+    if (memo[table]) return memo[table];
+    var sh = sheet(table), h = headers(table), last = sh.getLastRow(), out = [], t = types(table);
+    if (last < 2) return out;
+    for (var r = 2; r <= last; r++) out.push({ _row: r });
+    for (var i = 0; i < h.length;) {
+      if (skip.indexOf(h[i]) >= 0) { i++; continue; }
+      var j = i; while (j + 1 < h.length && skip.indexOf(h[j + 1]) < 0) j++;
+      sh.getRange(2, i + 1, last - 1, j - i + 1).getValues().forEach(function (row, k) {
+        row.forEach(function (v, c) { var name = h[i + c]; if (t[name]) out[k][name] = fromCell(t[name], v); });
+      });
+      i = j + 1;
+    }
+    var key = schema(table).key;
+    return key ? out.filter(function (o) { return o[key]; }) : out;
+  }
+  /** v6.3: one column of the given rows: {rowNumber: value}. Few rows are read one by one, many in one go. */
+  function column(table, col, rowNums) {
+    var sh = sheet(table), h = headers(table), ci = h.indexOf(col) + 1, type = types(table)[col], out = {};
+    if (!rowNums.length || !ci) return out;
+    if (rowNums.length <= 4) { rowNums.forEach(function (r) { out[r] = fromCell(type, sh.getRange(r, ci, 1, 1).getValues()[0][0]); }); return out; }
+    var lo = Math.min.apply(null, rowNums), hi = Math.max.apply(null, rowNums), vals = sh.getRange(lo, ci, hi - lo + 1, 1).getValues();
+    rowNums.forEach(function (r) { out[r] = fromCell(type, vals[r - lo][0]); });
+    return out;
+  }
+  /** v6.3: removes the top rows of a tab whose date is before cutoffIso (rows arrive in date order). Returns how many. */
+  function dropOld(table, field, cutoffIso) {
+    var sh = ss().getSheetByName(table); if (!sh || sh.getLastRow() < 2) return 0;
+    var ci = headers(table).indexOf(field) + 1, n = 0;
+    var vals = sh.getRange(2, ci, sh.getLastRow() - 1, 1).getValues();
+    while (n < vals.length && String(vals[n][0]) && String(vals[n][0]) < cutoffIso) n++;
+    if (n) { sh.deleteRows(2, n); invalidate(table); }
+    return n;
   }
   function find(table, keyVal) {
     var k = schema(table).key;
@@ -264,7 +299,7 @@ var Db = (function () {
   function reset() { memo = {}; headerMemo = {}; ss_ = null; }
 
   return {
-    ss: ss, sheet: sheet, headers: headers, all: all, find: find, where: where, insert: insert,
+    ss: ss, sheet: sheet, headers: headers, all: all, light: light, column: column, dropOld: dropOld, find: find, where: where, insert: insert,
     insertMany: insertMany, update: update, append: append, tail: tail, deleteWhere: deleteWhere,
     ensureTable: ensureTable, invalidate: invalidate, reset: reset, fromCell: fromCell, toCell: toCell, verifyChain: verifyChain, rowHash: rowHash, chainHead: chainHead, touch: touch
   };

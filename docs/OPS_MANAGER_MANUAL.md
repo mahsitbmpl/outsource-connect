@@ -45,7 +45,7 @@ The tablet's punches are **never changed**. Every correction you make is stored 
 | **Late arrival (grace)** | IN within 10 minutes after a full hour, for example 09:05 | **Keep strict** (counted from 10:00) or **Give grace** (counted from 09:00). Your decision is final. |
 | **Over 12 h** | Stayed beyond 12 hours | **Approve all hours** if the extra was asked for by the hospital; otherwise **Approve 12 h only**. For a 24 h+ stretch, use **Split duty**. |
 | **Short duty** | Less than 12 hours | **Mark reviewed** if correct, or **Override hours** if the hours are wrong. |
-| **Unrecognised face** | Face not matched (light, mask, new staff) | **View photo**, then **Assign to a person** as IN or OUT. If the same person appears often, ask the Admin to **Add another sample** of that face. |
+| **Unrecognised face** | Face not matched (light, mask, new staff) | **View photo**, then **Assign to a person** as IN or OUT. If the same person appears often, add more pictures of that face on the tablet (section 6). |
 
 Each fix asks for a **reason** (Hospital requirement, Emergency, Transport problem, Tablet fault, Forgot to punch, Other) and a **note**. In the note, write who confirmed it, for example "Confirmed by HK supervisor Rakesh".
 
@@ -54,7 +54,7 @@ Each fix asks for a **reason** (Hospital requirement, Emergency, Transport probl
 ## 3. Weekly SOP
 
 - **Monday:** open **Duties → Per person per date** for last week. Look for people with many short duties or missing punches, and talk to the provider's supervisor.
-- **Monday:** check **Unrecognised faces**. If the same person shows up repeatedly, ask the Admin to re-enroll them.
+- **Monday:** check **Unrecognised faces**. If the same person shows up repeatedly, add more pictures for them on the tablet (section 6).
 - **During the parallel run only:** upload the register on the **Parallel run check** page (section 7).
 
 ---
@@ -80,7 +80,7 @@ Each fix asks for a **reason** (Hospital requirement, Emergency, Transport probl
 
 | Task | Where | Note |
 |---|---|---|
-| New joiner | **Staff → Add staff** | Employee ID is given automatically (HK015 …). Then ask the Admin to **enroll the face** on the tablet. |
+| New joiner | **Staff → Add staff** | Employee ID is given automatically (HK015 …). Then **enroll the face** on the tablet (section 6). |
 | Transfer to another department | Staff → person → **Transfer** | The person keeps their Employee ID. Choose the date it takes effect. |
 | Exit | Staff → person → **Exit** | Their face stops working on the tablet within seconds. |
 | New rate from the provider | **Companies & rates** → company → **Add rate** | Give the effective-from date. The old rate closes the day before. Rates of locked months cannot change. |
@@ -91,11 +91,25 @@ Each fix asks for a **reason** (Hospital requirement, Emergency, Transport probl
 
 | Situation | Action |
 |---|---|
-| "Tablet alert: silent" email | Check that the tablet is on its stand, plugged in and on Wi-Fi, with the kiosk screen showing. Restart it if the screen is frozen; the app opens by itself. |
+| "Tablet alert: silent" email | Check that the tablet is on its stand, plugged in and on Wi-Fi, with the kiosk screen showing. If the screen is frozen: console → **Tablet → Restart tablet app**. If the app is closed, open it at the tablet. |
 | "Battery low and not charging" | Check the charger and cable at the wall socket. |
 | Internet down | Nothing to do. Punches are kept on the tablet ("Saved on tablet") and sent later. |
-| Person not recognised again and again | Ask the Admin to use **Add another sample** (Staff → person). |
+| Person not recognised again and again | Tablet menu → **Enroll faces → Everyone →** the person **→ Add more pictures**, in the light where they usually punch. |
 | Person punched twice | The second punch within 3 minutes is ignored automatically. |
+| Tablet slow | Tablet menu → **Camera check** (light, distance, speed). Then **Restart app**. |
+
+### The tablet menu and enrolling faces
+
+You need the **kiosk PIN** from the Admin. It is not the Android lock PIN.
+
+1. On the clock screen, hold the **top-left corner** for a second. Enter the kiosk PIN and tap **Enroll faces**.
+2. Tap the person's name. The person stands in front without cap or mask; everyone else waits 2 metres away.
+3. After 5 pictures, **compare the photo with the name**, then tap **Yes, save**.
+4. Tap **Next: …** for the following person, or **Finish**.
+
+- Enrolling is not attendance. The person can punch about a minute later, after stepping away.
+- "This face is already enrolled" means the tablet knows this face under another name. Check who is standing there.
+- Punching stops while the menu is open, so do not enroll during the 08:00 and 20:00 rush.
 
 ---
 

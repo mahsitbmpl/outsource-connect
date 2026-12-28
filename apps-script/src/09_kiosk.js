@@ -43,11 +43,12 @@ var Devices = (function () {
   }
   function lastSeen(dev) { return CacheService.getScriptCache().get('seenAt:' + dev.deviceId) || dev.lastSeenAt; }
   function list() {
+    var pinSet = !!props().getProperty('KIOSK_PIN');
     return Db.all('Devices').map(function (d) {
       var seen = lastSeen(d), mins = seen ? (Clock.nowMs() - Date.parse(seen)) / 60000 : null;
       return { deviceId: d.deviceId, name: d.name, active: d.active, createdAt: d.createdAt, createdBy: d.createdBy, lastSeenAt: seen, minutesSinceSeen: mins == null ? null : Math.round(mins),
         online: d.active && mins != null && mins <= Settings.int('tabletSilentAlertMinutes'), appVersion: d.appVersion, battery: d.battery, charging: d.charging,
-        queueSize: d.queueSize, cameraOk: d.cameraOk, lastPunchAt: d.lastPunchAt, backend: d.backend, diag: d.diag || null };
+        queueSize: d.queueSize, cameraOk: d.cameraOk, lastPunchAt: d.lastPunchAt, backend: d.backend, diag: d.diag || null, pinSet: pinSet };
     });
   }
   function create(admin, name) {
@@ -80,7 +81,7 @@ var Devices = (function () {
     if (h.diag && typeof h.diag === 'object') {
       // kiosk 3.1 diagnostics: loop restarts, camera restarts, reloads, recognition speed (shown on the Tablet page)
       var keep = {};
-      ['uptimeMin', 'loopStalls', 'camRestarts', 'reloadReason', 'recogMs', 'detectMs', 'tensors', 'faces', 'camRes', 'lastLoopSec', 'reloads', 'punchMs', 'lastPunchMs', 'punches', 'liveness'].forEach(function (k) {
+      ['uptimeMin', 'loopStalls', 'camRestarts', 'reloadReason', 'recogMs', 'detectMs', 'tensors', 'faces', 'camRes', 'lastLoopSec', 'reloads', 'punchMs', 'lastPunchMs', 'punches', 'liveness', 'photoQ', 'enrollQ'].forEach(function (k) {
         if (h.diag[k] != null) keep[k] = typeof h.diag[k] === 'number' ? Math.round(h.diag[k] * 10) / 10 : typeof h.diag[k] === 'boolean' ? h.diag[k] : OSC.cleanText(String(h.diag[k]), 60);
       });
       patch.diag = keep;
@@ -93,50 +94,173 @@ var Devices = (function () {
     }
     return { ok: true };
   }
-  return { verify: verify, payload: payload, list: list, create: create, revoke: revoke, heartbeat: heartbeat, base32: base32 };
+  /**
+   * v6.3: kiosk PIN for the menu on the tablet (Enrollment, Camera check, Restart app). Not the Android lock PIN.
+   * Only a salted hash is stored and sent to the tablet, so the PIN also works while the tablet is offline.
+   */
+  function setPin(admin, pin) {
+    pin = String(pin == null ? '' : pin).trim();
+    if (!/^\d{4,8}$/.test(pin)) failFields({ pin: 'Use 4 to 8 digits' });
+    if (/^(\d)\1+$/.test(pin) || '01234567890'.indexOf(pin) >= 0 || '09876543210'.indexOf(pin) >= 0) failFields({ pin: 'Too easy to guess. Do not use the same digit repeated, or digits in a row.' });
+    props().setProperty('KIOSK_PIN', Auth.hashPassword(pin, 20000));
+    Kiosk.bumpFaces(); // tablets pick it up at the next check (about 15 seconds)
+    Audit.log(admin, 'devices.setPin', 'Devices', '', 'Kiosk PIN set', null, null);
+    return { done: true };
+  }
+  /** v6.3: asks a tablet to restart its app. The tablet asks for news every 15 seconds; an unanswered request ends after 10 minutes. */
+  function restart(user, deviceId) {
+    var d = Db.find('Devices', deviceId);
+    if (!d || !d.active) fail('NOT_FOUND', 'Tablet not found');
+    CacheService.getScriptCache().put('cmd:' + deviceId, JSON.stringify({ id: newId('C'), kind: 'restart' }), 600);
+    Audit.log(user, 'devices.restart', 'Devices', deviceId, 'Restart asked from the console', null, null);
+    return { done: true };
+  }
+  /** Waiting command for a tablet, or null. `doneId`: the command the tablet has carried out. */
+  function command(dev, doneId) {
+    var c = CacheService.getScriptCache(), k = 'cmd:' + dev.deviceId, v = c.get(k);
+    if (!v) return null;
+    var cmd = JSON.parse(v);
+    if (doneId && cmd.id === doneId) { c.remove(k); return null; }
+    return cmd;
+  }
+  return { verify: verify, payload: payload, list: list, create: create, revoke: revoke, heartbeat: heartbeat, base32: base32, setPin: setPin, restart: restart, command: command };
 })();
 
 var Kiosk = (function () {
-  function bumpFaces() { PropertiesService.getScriptProperties().setProperty('FACES_VERSION', String(Clock.nowMs())); }
+  function bumpFaces() { PropertiesService.getScriptProperties().setProperty('FACES_VERSION', String(Math.max(Clock.nowMs(), Number(facesVersion()) + 1))); } // always a new value
   function facesVersion() { return PropertiesService.getScriptProperties().getProperty('FACES_VERSION') || '0'; }
   function config() {
     return {
       orgName: Settings.str('orgName'), languages: Settings.list('kioskLanguages'), threshold: Settings.num('faceMatchThreshold'),
       margin: Settings.num('faceMatchMargin'), strongGap: Settings.num('faceStrongGap'), liveness: Settings.bool('livenessEnabled'), dupWindowMin: Settings.int('duplicateWindowMin'),
       newInAfterHours: Settings.int('kioskNewInAfterHours'), minFacePct: Settings.int('kioskMinFacePct'), reloadTime: Settings.str('kioskReloadTime'),
-      minAppVersion: KIOSK_APP_MIN
+      minAppVersion: KIOSK_APP_MIN, pin: PropertiesService.getScriptProperties().getProperty('KIOSK_PIN') || ''
     };
   }
-  /** Everything the tablet needs to work offline: settings, active faces, each person's last punch. */
-  function sync() {
+  // ----- face photos (v6.3): files in Drive, folder "Faces". The Sheet keeps only the file id. -----
+  function facesFolder() {
+    var p = PropertiesService.getScriptProperties(), id = p.getProperty('DRIVE_FACES_ID');
+    if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* re-create */ } }
+    var f = DriveApp.getFolderById(p.getProperty('DRIVE_ROOT_ID')).createFolder('Faces');
+    p.setProperty('DRIVE_FACES_ID', f.getId());
+    return f;
+  }
+  function goodThumb(t) { return typeof t === 'string' && t.indexOf('data:image/jpeg;base64,') === 0 && t.length < 40000; }
+  function saveFaceFile(staffId, dataUrl) {
+    try { return facesFolder().createFile(Utilities.newBlob(Utilities.base64Decode(dataUrl.slice(23)), 'image/jpeg', staffId + '.jpg')).getId(); }
+    catch (e) { console.error('face photo not saved to Drive: ' + e); return ''; }
+  }
+  function trashFile(id) { if (!id) return; try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { /* already gone */ } }
+  /** Links a person to a face photo. Save the Drive file first (saveFaceFile), outside the lock. Without a file the photo stays in the Sheet. */
+  function setThumb(staffId, dataUrl, fileId) {
+    if (Db.headers('FaceThumbs').indexOf('fileId') < 0) { Db.ensureTable('FaceThumbs'); Db.invalidate('FaceThumbs'); }
+    var old = Db.find('FaceThumbs', staffId), rec = { thumb: fileId ? '' : dataUrl, fileId: fileId || '', updatedAt: Clock.now() };
+    if (old) Db.update('FaceThumbs', staffId, rec); else { rec.staffId = staffId; Db.insert('FaceThumbs', rec); }
+    if (old && old.fileId && old.fileId !== fileId) trashFile(old.fileId);
+  }
+  function thumbVer(t) { return t && (t.fileId || t.thumb) ? (Date.parse(t.updatedAt) || 1).toString(36) : ''; }
+  function readThumb(t) {
+    if (!t) return '';
+    if (!t.fileId) return t.thumb || '';
+    var c = CacheService.getScriptCache(), k = 'fth:' + t.fileId, hit = c.get(k);
+    if (hit) return hit;
+    try {
+      var url = 'data:image/jpeg;base64,' + Utilities.base64Encode(DriveApp.getFileById(t.fileId).getBlob().getBytes());
+      if (url.length < 90000) c.put(k, url, 21600);
+      return url;
+    } catch (e) { return ''; }
+  }
+  /** Moves face photos saved by older versions out of the Sheet, a few per 5-minute run. */
+  function moveThumbs(max) {
+    var p = PropertiesService.getScriptProperties();
+    if (p.getProperty('THUMBS_MOVED') === '1') return 0;
+    if (Db.headers('FaceThumbs').indexOf('fileId') < 0) { Db.ensureTable('FaceThumbs'); Db.invalidate('FaceThumbs'); }
+    var todo = Db.all('FaceThumbs').filter(function (t) { return t.thumb && !t.fileId; }), n = 0;
+    todo.slice(0, max || 8).forEach(function (t) {
+      var id = goodThumb(t.thumb) ? saveFaceFile(t.staffId, t.thumb) : '';
+      if (!id) return;
+      withLock(function () {
+        Db.invalidate('FaceThumbs');
+        var cur = Db.find('FaceThumbs', t.staffId);
+        if (cur && cur.thumb === t.thumb) { Db.update('FaceThumbs', t.staffId, { thumb: '', fileId: id }); n++; } else trashFile(id); // changed meanwhile
+      });
+    });
+    if (n === todo.length) p.setProperty('THUMBS_MOVED', '1');
+    return n;
+  }
+  /** The tablet fetches face photos separately, a few at a time, after it is ready for punches. */
+  function thumbs(dev, d) {
+    var ids = Array.isArray(d.ids) ? d.ids.slice(0, 8).map(String) : [], out = {};
+    ids.forEach(function (id) { var t = Db.find('FaceThumbs', id); out[id] = { tv: thumbVer(t), thumb: readThumb(t) }; });
+    return { thumbs: out };
+  }
+
+  function activeStaff() { var m = {}; Db.all('Staff').forEach(function (s) { if (s.status === 'Active') m[s.staffId] = s; }); return m; }
+  /**
+   * What the tablet needs to work offline: settings, the staff list, face numbers and each person's last punch.
+   * v6.3: a kiosk 3.3 tablet says which face versions it already has (d.have = {staffId: version}) and gets only the changed ones.
+   */
+  function sync(dev, d) {
+    if (!d || !d.v3) return syncAll();
+    var ver = facesVersion(), have = d.have && typeof d.have === 'object' ? d.have : {}, staff = activeStaff(), dm = {};
+    Db.all('Departments').forEach(function (x) { dm[x.code] = x.name; });
+    var rows = Db.light('FaceData', ['descriptors', 'quality']).filter(function (f) { return f.status === 'Active' && staff[f.staffId]; });
+    var byStaff = {}; rows.forEach(function (f) { (byStaff[f.staffId] = byStaff[f.staffId] || []).push(f); });
+    var v = {}, need = [];
+    Object.keys(byStaff).forEach(function (id) {
+      v[id] = Db.rowHash('', ['k'], [byStaff[id].map(function (f) { return f.faceId; }).join(',')]).slice(0, 10);
+      if (have[id] !== v[id]) need = need.concat(byStaff[id]);
+    });
+    var desc = Db.column('FaceData', 'descriptors', need.map(function (f) { return f._row; })), faces = {};
+    need.forEach(function (f) {
+      if (!Array.isArray(desc[f._row])) return;
+      var o = faces[f.staffId] = faces[f.staffId] || { v: v[f.staffId], d: [] };
+      o.d.push.apply(o.d, desc[f._row]);
+    });
+    var tv = {}; Db.light('FaceThumbs', ['thumb']).forEach(function (t) { tv[t.staffId] = (Date.parse(t.updatedAt) || 1).toString(36); });
+    var state = {}; Db.all('StaffState').forEach(function (t) { state[t.staffId] = t; });
+    var roster = Object.keys(staff).sort().map(function (id) {
+      var s = staff[id], st = state[id], o = { i: id, n: s.title + ' ' + s.fullName, d: dm[s.deptCode] || s.deptCode, g: s.designation, f: s.faceStatus };
+      if (v[id]) { o.v = v[id]; if (tv[id]) o.t = tv[id]; }
+      if (st && st.lastAt) o.l = [st.lastType, Date.parse(st.lastAt)];
+      return o;
+    });
+    return { v3: true, config: Kiosk.config(), facesVersion: ver, roster: roster, faces: faces };
+  }
+  /** Full list for tablets still on kiosk 3.2 or older. */
+  function syncAll() {
     var dm = {}; Db.all('Departments').forEach(function (d) { dm[d.code] = d.name; });
-    var staff = {}; Db.all('Staff').forEach(function (s) { if (s.status === 'Active') staff[s.staffId] = s; });
-    var faces = {};
+    var staff = activeStaff(), faces = {};
     Db.all('FaceData').forEach(function (f) {
       if (f.status !== 'Active' || !staff[f.staffId] || !Array.isArray(f.descriptors)) return;
       (faces[f.staffId] = faces[f.staffId] || []).push.apply(faces[f.staffId], f.descriptors);
     });
-    var thumbs = {}; Db.all('FaceThumbs').forEach(function (t) { thumbs[t.staffId] = t.thumb; });
+    var th = {}; Db.all('FaceThumbs').forEach(function (t) { th[t.staffId] = t.thumb; }); // photos already moved to Drive are left out here: reading 100 files would take too long
     var state = {}; Db.all('StaffState').forEach(function (t) { state[t.staffId] = t; });
     var people = Object.keys(faces).map(function (id) {
       var s = staff[id], st = state[id];
       return { staffId: id, name: s.title + ' ' + s.fullName, dept: dm[s.deptCode] || s.deptCode, designation: s.designation, descriptors: faces[id],
-        thumb: thumbs[id] || '', last: st && st.lastAt ? { type: st.lastType, at: Date.parse(st.lastAt), punchId: st.lastPunchId } : null };
+        thumb: th[id] || '', last: st && st.lastAt ? { type: st.lastType, at: Date.parse(st.lastAt), punchId: st.lastPunchId } : null };
     });
     return { config: Kiosk.config(), facesVersion: facesVersion(), people: people };
   }
-  function poll(dev) {
+  function poll(dev, d) {
     var p = pendingRequest();
-    return { facesVersion: facesVersion(), enroll: p, deviceName: dev.name };
+    return { facesVersion: facesVersion(), enroll: p, deviceName: dev.name, cmd: Devices.command(dev, d && d.done) };
   }
 
   // ----- punches -----
-  function seenPunch(year, id) {
-    var cache = CacheService.getScriptCache();
-    if (cache.get('pid:' + id)) return true;
-    var t = punchTable(year);
-    if (!Db.ss().getSheetByName(t)) return false;
-    return Db.tail(t, 3000).some(function (r) { return r.punchId === id; });
+  /** Is this punch id stored already? Looks in the cache, then in the last n rows (only the id column; `memo` keeps it for a whole batch). */
+  function seenPunch(year, id, n, memo) {
+    if (CacheService.getScriptCache().get('pid:' + id)) return true;
+    var t = punchTable(year), ids = memo && memo[year];
+    if (!ids) {
+      ids = {};
+      var sh = Db.ss().getSheetByName(t), last = sh ? sh.getLastRow() : 0;
+      if (last >= 2) { var from = Math.max(2, last - n + 1), ci = Db.headers(t).indexOf('punchId') + 1; sh.getRange(from, ci, last - from + 1, 1).getValues().forEach(function (r) { ids[String(r[0])] = 1; }); }
+      if (memo) memo[year] = ids;
+    }
+    return !!ids[id];
   }
   function photoFolder(kind, ym) {
     var props = PropertiesService.getScriptProperties();
@@ -158,7 +282,7 @@ var Kiosk = (function () {
   /** Stores a batch of punches. Safe to repeat: a punch id that already exists is acknowledged, not stored twice. */
   function punch(dev, data) {
     var list = Array.isArray(data.punches) ? data.punches.slice(0, 20) : [];
-    var results = [];
+    var results = [], memo = {};
     list.forEach(function (p) {
       var r = { punchId: String(p.punchId || ''), done: false };
       results.push(r);
@@ -166,13 +290,14 @@ var Kiosk = (function () {
       var atMs = Number(p.at), s = Db.find('Staff', String(p.staffId || ''));
       if (!isFinite(atMs) || ['IN', 'OUT'].indexOf(p.type) < 0 || !s) { r.done = true; r.status = 'Rejected'; r.reason = 'bad data'; return; }
       var at = OSC.nowISTString(atMs), year = at.slice(0, 4);
-      if (seenPunch(year, r.punchId)) { r.done = true; r.status = 'Exists'; return; }
+      if (seenPunch(year, r.punchId, 3000, memo)) { r.done = true; r.status = 'Exists'; return; }
       // v6.2: the photo goes to Drive BEFORE taking the lock (Drive can take a second; console saves must not wait behind the tablet)
-      var photoId = savePhoto('PHOTOS', p.photo, at.slice(0, 10) + '_' + s.staffId + '_' + p.type + '_' + r.punchId.slice(0, 8), at.slice(0, 7));
+      // v6.3: kiosk 3.3 sends the punch alone; its photo follows in kiosk.photos and is linked in the PunchPhotos tab
+      var photoId = p.photoLater && !p.photo ? PHOTO_LATER : savePhoto('PHOTOS', p.photo, at.slice(0, 10) + '_' + s.staffId + '_' + p.type + '_' + r.punchId.slice(0, 8), at.slice(0, 7));
       withLock(function () {
-        if (seenPunch(year, r.punchId)) {
+        if (seenPunch(year, r.punchId, 60)) { // the same upload twice at the same moment
           r.status = 'Exists'; r.done = true;
-          if (photoId) { try { DriveApp.getFileById(photoId).setTrashed(true); } catch (e) { /* ignore */ } }
+          if (photoId !== PHOTO_LATER) trashFile(photoId);
           return;
         }
         var t = punchTable(year);
@@ -194,6 +319,28 @@ var Kiosk = (function () {
       });
     });
     return { results: results };
+  }
+  var PHOTO_LATER = 'LATER';
+  function photoRow(punchId, n) {
+    if (!Db.ss().getSheetByName('PunchPhotos')) return null;
+    return Db.tail('PunchPhotos', n).filter(function (x) { return x.punchId === punchId; })[0] || null;
+  }
+  /** Photos of punches already sent (a few per request). Safe to repeat. A photo that is not a JPEG is acknowledged and dropped. */
+  function photos(dev, data) {
+    var list = Array.isArray(data.photos) ? data.photos.slice(0, 4) : [], c = CacheService.getScriptCache(), done = [];
+    if (!Db.ss().getSheetByName('PunchPhotos')) Db.ensureTable('PunchPhotos');
+    list.forEach(function (p) {
+      var id = String(p.punchId || ''), atMs = Number(p.at);
+      if (!/^[0-9a-f-]{36}$/.test(id) || !isFinite(atMs) || typeof p.photo !== 'string' || p.photo.indexOf('data:image/jpeg;base64,') !== 0) { done.push(id); return; }
+      if (c.get('ph:' + id) || photoRow(id, 400)) { done.push(id); return; }
+      var at = OSC.nowISTString(atMs);
+      var fileId = savePhoto('PHOTOS', p.photo, at.slice(0, 10) + '_' + OSC.cleanText(p.staffId, 10) + '_' + id.slice(0, 8), at.slice(0, 7));
+      if (!fileId) return; // Drive did not answer: the tablet sends it again
+      Db.append('PunchPhotos', { punchId: id, at: at, fileId: fileId });
+      c.put('ph:' + id, '1', 21600);
+      done.push(id);
+    });
+    return { done: done };
   }
   function unrecognised(dev, data) {
     var id = String(data.id || '');
@@ -293,14 +440,12 @@ var Kiosk = (function () {
       withLock(function () { setReq(r.reqId, { status: 'Failed', message: 'This face is already enrolled as ' + dup.staffId }); });
       return { status: 'Failed', duplicateOf: dup.staffId, message: 'This face matches ' + dup.staffId + '. Enrollment stopped.' };
     }
+    var thumbOk = goodThumb(data.thumb), thumbFile = thumbOk ? saveFaceFile(r.staffId, data.thumb) : '';
     return withLock(function () {
       Db.where('FaceData', function (f) { return f.reqId === r.reqId; }).forEach(function (f) { Db.update('FaceData', f.faceId, { status: 'Disabled', disabledAt: Clock.now(), note: 'replaced by a new capture' }); });
       Db.insert('FaceData', { faceId: newId('FD'), staffId: r.staffId, descriptors: data.descriptors.map(function (d) { return d.map(function (x) { return Math.round(x * 10000) / 10000; }); }),
         samples: data.descriptors.length, quality: data.quality || '', source: r.mode, status: 'Pending', reqId: r.reqId, createdAt: Clock.now() });
-      if (typeof data.thumb === 'string' && data.thumb.indexOf('data:image/jpeg;base64,') === 0 && data.thumb.length < 40000) {
-        if (Db.find('FaceThumbs', r.staffId)) Db.update('FaceThumbs', r.staffId, { thumb: data.thumb, updatedAt: Clock.now() });
-        else Db.insert('FaceThumbs', { staffId: r.staffId, thumb: data.thumb, updatedAt: Clock.now() });
-      }
+      if (thumbOk) setThumb(r.staffId, data.thumb, thumbFile);
       var s = Db.find('Staff', r.staffId);
       if (s.faceStatus !== FACE.ACTIVE) Db.update('Staff', r.staffId, { faceStatus: FACE.PENDING });
       setReq(r.reqId, { status: 'Captured', message: 'Captured. Waiting for the test punch.' });
@@ -322,6 +467,77 @@ var Kiosk = (function () {
       Audit.log({ username: 'tablet ' + dev.deviceId }, r.mode === 'sample' ? 'face.addSample' : 'face.enroll', 'Staff', r.staffId, 'Enrollment ' + r.reqId, null, { faceStatus: FACE.ACTIVE });
       return { status: 'Done' };
     });
+  }
+  /**
+   * v6.3: one-step enrollment from kiosk 3.3. The tablet has already taken 5 matching pictures of ONE person, checked them against
+   * everybody enrolled, and the Ops manager has confirmed the photo and name on the tablet. The face is active at once.
+   * Safe to repeat (data.id). With data.reqId it finishes a request started from the console.
+   */
+  function enrollDirect(dev, data) {
+    if (!/^[0-9a-f-]{36}$/.test(String(data.id || ''))) fail('BAD_REQUEST', 'bad id');
+    var key = data.reqId ? String(data.reqId) : 'ET' + data.id, req = Db.find('EnrollRequests', key);
+    if (data.reqId && !req) fail('NOT_FOUND', 'Enrollment request not found');
+    if (req && ['Done', 'Failed', 'Cancelled'].indexOf(req.status) >= 0) return { status: req.status === 'Done' ? 'Done' : 'Failed', message: req.message };
+    var staffId = req ? req.staffId : String(data.staffId || ''), s = Db.find('Staff', staffId);
+    if (!s || s.status !== 'Active') fail('NOT_FOUND', 'This person is not an active staff member any more');
+    if (!validDescriptors(data.descriptors)) fail('BAD_REQUEST', 'Face samples are not valid');
+    for (var i = 1; i < data.descriptors.length; i++) if (distance(data.descriptors[0], data.descriptors[i]) > 0.45) fail('BAD_REQUEST', 'The pictures are not of one person');
+    var mode = (req ? req.mode : data.mode) === 'sample' && s.faceStatus === FACE.ACTIVE ? 'sample' : 'enroll';
+    var who = 'tablet ' + dev.deviceId, now = Clock.now();
+    var finish = function (status, message) {
+      if (Db.find('EnrollRequests', key)) setReq(key, { status: status, message: message, deviceId: dev.deviceId });
+      else Db.insert('EnrollRequests', { reqId: key, staffId: staffId, mode: mode, status: status, requestedBy: who, requestedAt: now, updatedAt: now, deviceId: dev.deviceId, message: message });
+    };
+    var dup = duplicateOf(staffId, data.descriptors);
+    if (dup) {
+      var o = Db.find('Staff', dup.staffId), msg = 'This face is already enrolled as ' + dup.staffId + (o ? ' ' + o.fullName : '');
+      withLock(function () { finish('Failed', msg); });
+      Audit.log({ username: who }, 'face.enrollRefused', 'Staff', staffId, msg, null, { distance: Math.round(dup.distance * 1000) / 1000 });
+      return { status: 'Failed', duplicateOf: dup.staffId, message: msg };
+    }
+    var thumbOk = goodThumb(data.thumb), thumbFile = thumbOk ? saveFaceFile(staffId, data.thumb) : '';
+    return withLock(function () {
+      var faceId = newId('FD');
+      if (mode === 'enroll') Db.where('FaceData', function (f) { return f.staffId === staffId && (f.status === 'Active' || f.status === 'Pending'); })
+        .forEach(function (f) { Db.update('FaceData', f.faceId, { status: 'Disabled', disabledAt: now, note: 're-enrolled' }); });
+      Db.insert('FaceData', { faceId: faceId, staffId: staffId, descriptors: data.descriptors.map(function (d) { return d.map(function (x) { return Math.round(x * 10000) / 10000; }); }),
+        samples: data.descriptors.length, quality: data.quality || '', source: mode, status: 'Active', reqId: key, createdAt: isFinite(data.at) ? OSC.nowISTString(Number(data.at)) : now, activatedAt: now });
+      if (thumbOk) setThumb(staffId, data.thumb, thumbFile);
+      Db.update('Staff', staffId, { faceStatus: FACE.ACTIVE, updatedAt: now, updatedBy: who });
+      finish('Done', 'Enrolled on the tablet; photo and name confirmed');
+      bumpFaces();
+      Audit.log({ username: who }, mode === 'sample' ? 'face.addSample' : 'face.enroll', 'Staff', staffId, data.reqId ? 'Asked from the console, confirmed on the tablet' : 'Enrollment station (kiosk PIN)', null, { faceStatus: FACE.ACTIVE, faceId: faceId });
+      return { status: 'Done' };
+    });
+  }
+  /**
+   * v6.3: checks all enrolled faces for mix-ups. pairs: two people whose faces are too alike (perhaps one person enrolled under two names);
+   * mixed: one person whose own pictures differ (perhaps two people); early: punches within 2 minutes after enrolling (perhaps accidental).
+   */
+  function check() {
+    var staff = activeStaff(), thr = Settings.num('faceMatchThreshold'), warn = Math.max(thr + 0.05, 0.5), by = {}, act = {};
+    Db.all('FaceData').forEach(function (f) {
+      if (f.status !== 'Active' || !staff[f.staffId] || !Array.isArray(f.descriptors)) return;
+      (by[f.staffId] = by[f.staffId] || []).push.apply(by[f.staffId], f.descriptors);
+      if (f.activatedAt) act[f.staffId] = (act[f.staffId] || []).concat(f.activatedAt);
+    });
+    var ids = Object.keys(by).sort(), pairs = [], mixed = [], early = [];
+    var who = function (id) { var s = staff[id]; return { staffId: id, name: s.title + ' ' + s.fullName, deptCode: s.deptCode }; };
+    var near = function (A, B) { var m = 9; A.forEach(function (a) { B.forEach(function (b) { var x = distance(a, b); if (x < m) m = x; }); }); return m; };
+    var r3 = function (x) { return Math.round(x * 1000) / 1000; };
+    ids.forEach(function (a, i) {
+      for (var j = i + 1; j < ids.length; j++) { var m = near(by[a], by[ids[j]]); if (m < warn) pairs.push({ a: who(a), b: who(ids[j]), distance: r3(m), same: m < thr }); }
+      var far = 0; by[a].forEach(function (x, k) { for (var n = k + 1; n < by[a].length; n++) far = Math.max(far, distance(x, by[a][n])); });
+      if (far > 0.55) mixed.push({ a: who(a), distance: r3(far) });
+    });
+    pairs.sort(function (x, y) { return x.distance - y.distance; });
+    var today = Clock.today();
+    Extras.punchRange({ from: OSC.addDays(today, -35), to: today }).rows.forEach(function (p) {
+      if (p.status !== 'Accepted' || p.deviceId === 'MANUAL' || !act[p.staffId]) return;
+      var t = Date.parse(p.at);
+      if (act[p.staffId].some(function (x) { var d = t - Date.parse(x); return d >= 0 && d <= 120000; })) early.push({ a: who(p.staffId), type: p.type, at: p.at, punchId: p.punchId });
+    });
+    return { people: ids.length, threshold: thr, pairs: pairs.slice(0, 40), mixed: mixed, early: early.slice(0, 100), checkedAt: Clock.now() };
   }
   function discardPending(r) {
     Db.where('FaceData', function (f) { return f.reqId === r.reqId && f.status === 'Pending'; }).forEach(function (f) { Db.update('FaceData', f.faceId, { status: 'Disabled', disabledAt: Clock.now(), note: 'enrollment not completed' }); });
@@ -366,6 +582,11 @@ var Kiosk = (function () {
       var t = punchTable(String(data.date).slice(0, 4));
       var p = Db.ss().getSheetByName(t) ? Db.tail(t, 4000).filter(function (x) { return x.punchId === data.punchId; })[0] : null;
       fileId = p ? p.photoFileId : '';
+      if (fileId === PHOTO_LATER) {
+        var pr = photoRow(data.punchId, 6000);
+        if (!pr) fail('NOT_FOUND', String(data.date) < OSC.addDays(Clock.today(), -Settings.int('photoRetentionDays')) ? 'This photo was removed after the photo retention period' : 'The photo has not arrived from the tablet yet. Punches are sent first and photos follow. Try again in a few minutes.');
+        fileId = pr.fileId;
+      }
     }
     if (!fileId) fail('NOT_FOUND', 'No photo for this record');
     var bytes;
@@ -388,7 +609,7 @@ var Kiosk = (function () {
     Audit.log(user, 'unrecognised.dismiss', 'UnrecognisedFaces', unrecId, reason, null, null);
     return { done: true };
   }
-  function thumb(staffId) { var t = Db.find('FaceThumbs', staffId); return { thumb: t ? t.thumb : '' }; }
+  function thumb(staffId) { return { thumb: readThumb(Db.find('FaceThumbs', staffId)) }; }
   function faceSummary(staffId) {
     var rows = Db.where('FaceData', function (f) { return f.staffId === staffId; });
     return { active: rows.filter(function (f) { return f.status === 'Active'; }).length, samples: rows.filter(function (f) { return f.status === 'Active'; }).reduce(function (a, f) { return a + (f.samples || 0); }, 0),
@@ -397,15 +618,19 @@ var Kiosk = (function () {
 
   return { sync: sync, poll: poll, punch: punch, unrecognised: unrecognised, requestEnroll: requestEnroll, enrollStatus: enrollStatus, cancelEnroll: cancelEnroll,
     enrollStart: enrollStart, enrollSubmit: enrollSubmit, enrollConfirm: enrollConfirm, enrollFail: enrollFail, disableFaces: disableFaces, bumpFaces: bumpFaces,
-    recentPunches: recentPunches, photo: photo, unrecList: unrecList, unrecDismiss: unrecDismiss, thumb: thumb, faceSummary: faceSummary, config: config };
+    recentPunches: recentPunches, photo: photo, unrecList: unrecList, unrecDismiss: unrecDismiss, thumb: thumb, faceSummary: faceSummary, config: config,
+    enrollDirect: enrollDirect, photos: photos, thumbs: thumbs, moveThumbs: moveThumbs, trashFile: trashFile, check: check };
 })();
 
 // ----- routes -----
-ROUTES['kiosk.sync'] = ['DEVICE', function () { return Kiosk.sync(); }];
-ROUTES['kiosk.poll'] = ['DEVICE', function (dev) { return Kiosk.poll(dev); }];
+ROUTES['kiosk.sync'] = ['DEVICE', function (dev, d) { return Kiosk.sync(dev, d); }];
+ROUTES['kiosk.poll'] = ['DEVICE', function (dev, d) { return Kiosk.poll(dev, d); }];
 ROUTES['kiosk.heartbeat'] = ['DEVICE', function (dev, d) { return Devices.heartbeat(dev, d); }];
 ROUTES['kiosk.punch'] = ['DEVICE', function (dev, d) { return Kiosk.punch(dev, d); }];
 ROUTES['kiosk.unrecognised'] = ['DEVICE', function (dev, d) { return Kiosk.unrecognised(dev, d); }];
+ROUTES['kiosk.photos'] = ['DEVICE', function (dev, d) { return Kiosk.photos(dev, d); }];
+ROUTES['kiosk.thumbs'] = ['DEVICE', function (dev, d) { return Kiosk.thumbs(dev, d); }];
+ROUTES['kiosk.enrollDirect'] = ['DEVICE', function (dev, d) { return Kiosk.enrollDirect(dev, d); }];
 ROUTES['kiosk.enrollStart'] = ['DEVICE', function (dev, d) { return Kiosk.enrollStart(dev, d); }];
 ROUTES['kiosk.enrollSubmit'] = ['DEVICE', function (dev, d) { return Kiosk.enrollSubmit(dev, d); }];
 ROUTES['kiosk.enrollConfirm'] = ['DEVICE', function (dev, d) { return Kiosk.enrollConfirm(dev, d); }];
@@ -414,6 +639,9 @@ ROUTES['kiosk.enrollFail'] = ['DEVICE', function (dev, d) { return Kiosk.enrollF
 ROUTES['devices.list'] = ['APP', function () { return Devices.list(); }];
 ROUTES['devices.create'] = ['ADMIN', function (u, d) { return Devices.create(u, d.name); }];
 ROUTES['devices.revoke'] = ['ADMIN', function (u, d) { return Devices.revoke(u, d.deviceId, d.reason); }];
+ROUTES['devices.setPin'] = ['ADMIN', function (u, d) { return Devices.setPin(u, d.pin); }];
+ROUTES['devices.restart'] = ['APP', function (u, d) { return Devices.restart(u, d.deviceId); }];
+ROUTES['face.check'] = ['APP', function () { return Kiosk.check(); }];
 ROUTES['face.requestEnroll'] = ['APP', function (u, d) { return Kiosk.requestEnroll(u, d); }];
 ROUTES['face.enrollStatus'] = ['APP', function (u, d) { return Kiosk.enrollStatus(d.reqId); }];
 ROUTES['face.cancelEnroll'] = ['APP', function (u, d) { return Kiosk.cancelEnroll(u, d.reqId); }];
@@ -425,11 +653,16 @@ ROUTES['unrecognised.list'] = ['APP', function (u, d) { return Kiosk.unrecList(d
 ROUTES['unrecognised.dismiss'] = ['APP', function (u, d) { return Kiosk.unrecDismiss(u, d.unrecId, d.reason); }];
 
 // Staff changes that affect the tablet: names, exits, transfers. Wrap the Phase 1 routes.
-['staff.update', 'staff.transfer', 'staff.reactivate'].forEach(function (a) {
+// v6.3: also new staff (the enrollment list on the tablet) and settings the tablet uses. With "changed only" downloads this costs little.
+['staff.update', 'staff.transfer', 'staff.reactivate', 'staff.create', 'staff.import'].forEach(function (a) {
   var h = ROUTES[a][1];
   ROUTES[a][1] = function (u, d) { var r = h(u, d); Kiosk.bumpFaces(); return r; };
 });
 (function () {
   var h = ROUTES['staff.exit'][1];
   ROUTES['staff.exit'][1] = function (u, d) { var r = h(u, d); Kiosk.disableFaces(d.staffId, 'staff exited'); return r; };
+})();
+(function () {
+  var h = ROUTES['settings.update'][1], TABLET = /^(orgName|kiosk|face|liveness|duplicateWindow)/;
+  ROUTES['settings.update'][1] = function (u, d) { var r = h(u, d); if (TABLET.test(String(d.key))) Kiosk.bumpFaces(); return r; };
 })();
