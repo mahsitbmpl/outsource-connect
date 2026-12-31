@@ -1,7 +1,7 @@
 /* Console service worker (v6.2): the app files are kept on this computer and served from there at once (no download each
  * time). A new version is fetched in the background when this file changes; the page then offers a Reload.
  * config.js is always fetched fresh (it holds the server address). API calls are never touched. */
-const VERSION = 'osc-console-6.3.0';
+const VERSION = 'osc-console-6.4.0';
 const SHELL = [
   './', 'index.html', 'config.js', 'css/app.css', 'js/osc-core.js', 'js/api.js', 'js/ui.js', 'js/state.js', 'js/app.js',
   'js/staff.js', 'js/companies.js', 'js/admin.js', 'js/kiosk-admin.js', 'js/duties.js', 'js/dashboard.js', 'js/exceptions.js', 'js/rules.js', 'js/rule-cases.js', 'js/billing.js', 'js/month.js', 'js/golive.js', 'js/xlsx.js', 'js/pdf.js', 'js/pack.js', 'vendor/read-excel-file-5.8.6.min.js', 'img/logo.png', 'img/mark.png',

@@ -51,7 +51,7 @@ function toError(action, e) {
 
 // actions that only look or download: they change nothing, so no page needs refreshing after them
 const NO_CHANGE = ['ping', 'auth.login', 'auth.me', 'auth.logout', 'auth.changePassword', 'meta.bootstrap', 'system.health', 'system.integrity', 'system.speed',
-  'jobs.status', 'email.log', 'email.preview', 'face.enrollStatus', 'month.whatIfRules', 'month.file', 'month.compare', 'rules.preview', 'punches.photo', 'face.check', 'devices.restart'];
+  'jobs.status', 'email.log', 'email.preview', 'face.enrollStatus', 'month.whatIfRules', 'month.file', 'month.compare', 'rules.preview', 'punches.photo', 'face.check', 'face.pics', 'devices.restart'];
 // v6.2: which remembered pages a save can change ("x." = every page starting with x.). Anything not listed: all pages.
 const AFFECTS = [
   [/^(staff|face)\./, ['staff.', 'face.', 'home.summary', 'dashboard', 'duties.list', 'exceptions.list', 'month.', 'punches.', 'unrecognised.list']],

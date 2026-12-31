@@ -73,6 +73,8 @@ function setup() {
     Audit.log(null, 'setup.createAdmin', 'Users', 'admin', 'First setup', null, null);
     report.push('Admin user created');
   }
+  // v6.4: true face status again after rows were deleted by hand, and tell the tablet
+  if (typeof Kiosk !== 'undefined') { var fixed = Kiosk.repairStatus(); if (fixed) report.push(fixed + ' face status(es) corrected'); Kiosk.bumpFaces(); }
   if (typeof RuleVersions !== 'undefined' && !Db.all('Rules').length) { RuleVersions.ensureDefault(); report.push('Default attendance rules (RV1) added'); }
   Audit.log(null, 'setup.run', 'System', APP.version, report.join('; '), null, null);
   CACHED_TABLES.forEach(function (t) { Db.invalidate(t); });

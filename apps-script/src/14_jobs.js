@@ -104,10 +104,12 @@ var Jobs = (function () {
     var faceCut = OSC.addDays(Clock.today(), -Settings.int('faceDeleteDaysAfterExit')), gone = {};
     Db.all('Staff').forEach(function (s) { if (s.status === 'Exited' && s.exitDate && s.exitDate < faceCut) gone[s.staffId] = 1; });
     withLock(function () {
-      Db.where('FaceData', function (f) { return gone[f.staffId] && f.status !== 'Deleted'; }).forEach(function (f) { Db.update('FaceData', f.faceId, { descriptors: '', status: 'Deleted', note: 'Deleted ' + Clock.today() + ' (retention)' }); out.faces++; });
+      Db.where('FaceData', function (f) { return gone[f.staffId] && f.status !== 'Deleted'; }).forEach(function (f) { Kiosk.trashFile(f.picsFileId); Db.update('FaceData', f.faceId, { descriptors: '', picsFileId: '', status: 'Deleted', note: 'Deleted ' + Clock.today() + ' (retention)' }); out.faces++; });
       Db.where('FaceThumbs', function (t) { return gone[t.staffId] && t.fileId; }).forEach(function (t) { Kiosk.trashFile(t.fileId); });
       Db.deleteWhere('FaceThumbs', function (t) { return gone[t.staffId]; });
     });
+    out.faceStatusCorrected = Kiosk.repairStatus();
+    out.unusedFaceFiles = Kiosk.trashOrphans();
     return out;
   }
   function backup() {

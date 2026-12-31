@@ -157,7 +157,9 @@ If **Sheet size** goes above 60%, lower *dataKeepYears* to 1 in December, or ask
 | Tablet app stuck | Network or camera problem | **Tablet → Restart tablet app** (within about 15 seconds, while the app is open and online), or tablet menu → Restart app. Send IT the "last restart" text from the Tablet page. |
 | Kiosk PIN forgotten, or known to too many people | | **Tablet → Set kiosk PIN**. The new one works about 15 seconds later. After 5 wrong PINs the tablet menu locks for 2 minutes, then longer each time. |
 | Photo "has not arrived from the tablet yet" | Punches are sent first, photos later | Try again in a few minutes. The Tablet page shows how many are still uploading. |
-| Two people mixed up by the tablet | Same face saved under two names | **Tablet → Check enrolled faces**, then enroll the right person again on the tablet. |
+| Two people mixed up by the tablet | Same face saved under two names | **Tablet → Check enrolled faces**, compare the photos, then **Staff → the wrong name → Remove face** and enroll the right person. |
+| Twins: the second one is refused | Faces match clearly | **Staff → the person → Allow look-alike**, enter the other Employee ID, enroll again. |
+| Faces were deleted in the Sheet by hand | Status and tablet do not know it | Menu **1. Run setup**. In future use **Staff → Remove face**. |
 | Photo "removed after the retention period" | Older than photoRetentionDays (180) | Expected. Change the setting if longer is needed (uses more Drive space). |
 | Tamper check problem | Someone edited the Sheet by hand | Section 6. |
 | "The system is busy" | Two heavy actions at the same moment | Wait 10 seconds and try again. |

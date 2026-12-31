@@ -113,7 +113,7 @@ async function faceCheck() {
   const part = (title, help, rows) => rows.length ? `<h3 style="margin-top:16px">${title} (${rows.length})</h3><p style="color:var(--muted);font-size:12px">${help}</p><div class="tablebox"><table class="t"><tbody>${rows.join('')}</tbody></table></div>` : '';
   box.innerHTML = `<div class="card"><h3>Check of ${esc(r.people)} enrolled people</h3>
     ${r.pairs.length + r.mixed.length + r.early.length ? '' : `<div class="note">${icon('circle-check')}<span>No mix-ups found.</span></div>`}
-    ${part('Faces that are too alike', 'Compare the two photos. The same person twice: enroll the right person again on the tablet. Two different people (for example brothers): add more pictures for both.', r.pairs.map((p) => `<tr><td>${who(p.a)}</td><td>${who(p.b)}</td><td class="n">${esc(p.distance.toFixed(2))}</td><td>${p.same ? '<span class="pill bad">Tablet can confuse them</span>' : '<span class="pill warn">Close</span>'}</td></tr>`))}
+    ${part('Faces that are too alike', 'Compare the two photos. The same person twice: open the wrong name and press "Remove face". Two different people: nothing to do. When the tablet cannot decide at punch time, it shows both names and the person taps the own name.', r.pairs.map((p) => `<tr><td>${who(p.a)}</td><td>${who(p.b)}</td><td class="n">${esc(p.distance.toFixed(2))}</td><td>${p.confirmed ? '<span class="pill neu">Compared: two people</span>' : p.same ? '<span class="pill bad">Compare the photos</span>' : '<span class="pill warn">Close</span>'}</td></tr>`))}
     ${part('Pictures of one person that differ', 'Perhaps two people were in front of the tablet. Enroll this person again.', r.mixed.map((p) => `<tr><td>${who(p.a)}</td><td class="n">${esc(p.distance.toFixed(2))}</td></tr>`))}
     ${part('Punches right after enrolling', 'Made within 2 minutes after the face was enrolled, probably by accident. If the duty is wrong, correct or ignore it on the Exceptions page.', r.early.map((p) => `<tr><td>${who(p.a)}</td><td>${esc(p.type)}</td><td class="tnum nw">${esc(OSC.fmtDateTime(p.at))}</td></tr>`))}</div>`;
   $$('[data-th]', box).forEach((el) => { apiFast('face.thumb', { staffId: el.dataset.th }).then((t) => { if (t.thumb) el.innerHTML = `<img src="${esc(t.thumb)}" alt="">`; }).catch(() => {}); });
@@ -151,7 +151,8 @@ function presetBar(cur, from, to, extra) {
 }
 
 // ---------- punches ----------
-const P = { pre: 'today', from: null, to: null, type: '', dept: '', q: '' };
+const P = { pre: 'today', from: null, to: null, type: '', dept: '', q: '', chosen: false };
+const wasChosen = (p) => /^Name chosen on the tablet/.test(p.note || ''); // two people too alike: the person tapped the own name
 export async function punchesView(c) {
   setTitle('Punches');
   if (!P.from) { [P.from, P.to] = presetRange('today'); }
@@ -164,20 +165,22 @@ export async function punchesView(c) {
   let data = null;
   const draw = () => {
     const q = P.q.trim().toLowerCase();
-    const list = data.rows.filter((p) => !q || (p.name || '').toLowerCase().includes(q) || p.staffId.toLowerCase().includes(q));
+    const chosenN = data.rows.filter(wasChosen).length; if (!chosenN) P.chosen = false;
+    const list = data.rows.filter((p) => (!P.chosen || wasChosen(p)) && (!q || (p.name || '').toLowerCase().includes(q) || p.staffId.toLowerCase().includes(q)));
     const acc = list.filter((p) => p.status === 'Accepted'), ins = acc.filter((p) => p.type === 'IN').length, outs = acc.filter((p) => p.type === 'OUT').length;
     const multiDay = P.from !== P.to;
-    $('#pl').innerHTML = list.length ? `<div class="chips" style="margin-bottom:12px"><span class="chip">IN <span class="ct">${ins}</span></span><span class="chip">OUT <span class="ct">${outs}</span></span><span class="chip">Shown <span class="ct">${list.length}</span></span>
+    $('#pl').innerHTML = list.length ? `<div class="chips" style="margin-bottom:12px"><span class="chip">IN <span class="ct">${ins}</span></span><span class="chip">OUT <span class="ct">${outs}</span></span><span class="chip">Shown <span class="ct">${list.length}</span></span>${chosenN ? `<button class="chip${P.chosen ? ' on' : ''}" id="pch" title="Two people look alike and the person tapped the own name on the tablet. Compare the photo.">Name chosen: check photo <span class="ct">${chosenN}</span></button>` : ''}
         ${data.truncated ? `<span class="pill warn">Showing the newest 5,000 of ${data.total}. Choose fewer days.</span>` : ''}<span class="sp"></span><button class="btn ghost sm" id="pcsv">${icon('download')}CSV</button></div>
       <div class="tablebox"><table class="t"><thead><tr><th>${multiDay ? 'Date and time' : 'Time'}</th><th>Employee</th><th>Type</th><th>Status</th><th class="n">Match</th><th>Liveness</th><th>Received</th><th>Note</th><th></th></tr></thead><tbody>
       ${list.slice(0, 1500).map((p) => `<tr><td class="tnum nw"><b>${esc(multiDay ? OSC.fmtDateTime(p.at) : timeOf(p.at))}</b></td><td><div class="who"><b>${esc(p.name)}</b><span>${esc(p.staffId)} · ${esc(p.deptCode || '')}</span></div></td>
         <td>${p.type === 'IN' ? `<span class="pill ok">${icon('circle-check')}IN</span>` : `<span class="pill out">${icon('log-out')}OUT</span>`}</td>
         <td>${p.status === 'Accepted' ? (p.deviceId === 'MANUAL' ? '<span class="pill neu">Manual</span>' : 'Accepted') : `<span class="pill warn">${esc(p.status)}</span>`}</td><td class="n">${p.distance === '' || p.distance == null ? '—' : esc(Number(p.distance).toFixed(2))}</td>
-        <td>${esc(p.liveness || '—')}</td><td class="tnum nw">${esc(timeOf(p.receivedAt))}${p.offline ? ' <span class="pill neu">offline</span>' : ''}</td><td>${esc(p.note || '')}</td>
+        <td>${esc(p.liveness || '—')}</td><td class="tnum nw">${esc(timeOf(p.receivedAt))}${p.offline ? ' <span class="pill neu">offline</span>' : ''}</td><td>${wasChosen(p) ? '<span class="pill warn">Check photo</span> ' : ''}${esc(p.note || '')}</td>
         <td>${p.hasPhoto ? `<button class="btn link sm" data-ph="${esc(p.punchId)}" data-d="${esc(String(p.at).slice(0, 10))}">Photo</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
       ${list.length > 1500 ? '<p style="color:var(--muted);font-size:12px">The table shows 1,500 rows; the CSV has all of them.</p>' : ''}`
       : `<div class="card">${emptyState('clock', 'No punches for this choice.')}</div>`;
     $$('[data-ph]', c).forEach((b) => { b.onclick = () => showPhoto('Punch photo', { punchId: b.dataset.ph, date: b.dataset.d }); });
+    const ch = $('#pch'); if (ch) ch.onclick = () => { P.chosen = !P.chosen; draw(); };
     const csv = $('#pcsv');
     if (csv) csv.onclick = () => download('punches_' + P.from + '_' + P.to + '.csv', toCSV(list, [{ label: 'Date time', key: 'at' }, { label: 'Employee ID', key: 'staffId' }, { label: 'Name', key: 'name' },
       { label: 'Department', key: 'deptCode' }, { label: 'Type', key: 'type' }, { label: 'Status', key: 'status' }, { label: 'Device', key: 'deviceId' }, { label: 'Match distance', key: 'distance' }, { label: 'Received', key: 'receivedAt' }, { label: 'Note', key: 'note' }]));

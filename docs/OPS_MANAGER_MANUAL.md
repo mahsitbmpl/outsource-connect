@@ -95,6 +95,7 @@ Each fix asks for a **reason** (Hospital requirement, Emergency, Transport probl
 | "Battery low and not charging" | Check the charger and cable at the wall socket. |
 | Internet down | Nothing to do. Punches are kept on the tablet ("Saved on tablet") and sent later. |
 | Person not recognised again and again | Tablet menu → **Enroll faces → Everyone →** the person **→ Add more pictures**, in the light where they usually punch. |
+| The tablet asks **"Who are you? Tap your name"** | Two people look alike. The person taps the own name. Once a day open **Punches → Name chosen: check photo** and compare the photos. |
 | Person punched twice | The second punch within 3 minutes is ignored automatically. |
 | Tablet slow | Tablet menu → **Camera check** (light, distance, speed). Then **Restart app**. |
 
@@ -108,7 +109,10 @@ You need the **kiosk PIN** from the Admin. It is not the Android lock PIN.
 4. Tap **Next: …** for the following person, or **Finish**.
 
 - Enrolling is not attendance. The person can punch about a minute later, after stepping away.
-- "This face is already enrolled" means the tablet knows this face under another name. Check who is standing there.
+- **"Compare the two photos":** the faces are a little alike. Look at the person. Tap **Different person, save** or **Same person, do not save**.
+- **Red screen "This face is already enrolled":** most pictures match somebody else clearly, so it is not saved. Check who is standing there and which name you chose. For twins, the Admin can allow it (Staff → the person → Allow look-alike).
+- **Wrong face saved under a name:** Staff → the person → **Remove face**, then enroll the right person. Never delete faces in the Sheet.
+- Staff who are not enrolled yet use the paper register. They should not punch on the tablet: it could take them for somebody similar.
 - Punching stops while the menu is open, so do not enroll during the 08:00 and 20:00 rush.
 
 ---

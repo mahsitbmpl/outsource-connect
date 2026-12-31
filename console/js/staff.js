@@ -1,7 +1,7 @@
 /* Staff master: list, add, detail (edit, transfer, exit, re-join), bulk import. */
 import { api, apiFast } from './api.js';
 import { esc, icon, toast, dialog, field, formData, showErrors, clearErrors, setBusy, skeleton, emptyState, initials, toCSV, download, parseCSV, setTitle, debounce, $, $$ } from './ui.js';
-import { state, go, deptName, today } from './state.js';
+import { state, go, deptName, today, isAdmin } from './state.js';
 import { startEnroll } from './kiosk-admin.js';
 
 const OSC = window.OSC;
@@ -140,8 +140,9 @@ export async function staffDetail(c, id) {
     <div class="row" style="margin-top:16px">
       ${s.status === 'Active' ? `<button class="btn ghost" id="bEdit">${icon('pencil')}Edit</button><button class="btn ghost" id="bMove">${icon('arrow-left-right')}Transfer</button><button class="btn ghost" id="bExit">${icon('user-x')}Mark exit</button>
         ${s.faceStatus === 'Active' ? `<button class="btn ghost" id="bSample">${icon('scan-face')}Add another sample</button><button class="btn ghost" id="bEnroll">${icon('scan-face')}Re-enroll</button>`
-          : `<button class="btn primary" id="bEnroll">${icon('scan-face')}Enroll face</button>`}`
+          : `<button class="btn primary" id="bEnroll">${icon('scan-face')}Enroll face</button>`}${isAdmin() ? `<button class="btn ghost" id="bAlike">${icon('users')}Allow look-alike</button>` : ''}`
         : `<button class="btn ghost" id="bEdit">${icon('pencil')}Edit</button><button class="btn primary" id="bRejoin">${icon('user-check')}Re-join</button>`}
+      ${s.faceStatus && s.faceStatus !== 'Not enrolled' ? `<button class="btn ghost" id="bNoFace">${icon('circle-x')}Remove face</button>` : ''}
     </div></div>
     <div class="grid g2">
       <div class="card"><h3>Details</h3><dl class="kv">
@@ -166,6 +167,34 @@ export async function staffDetail(c, id) {
   const ben = $('#bEnroll'), bsa = $('#bSample');
   if (ben) ben.onclick = () => startEnroll(s, 'enroll', reload);
   if (bsa) bsa.onclick = () => startEnroll(s, 'sample', reload);
+  const bnf = $('#bNoFace'), bal = $('#bAlike');
+  if (bnf) bnf.onclick = async () => {
+    const r = await dialog({
+      title: 'Remove face · ' + s.displayName, submitLabel: 'Remove face', danger: true,
+      body: `<p>The face of ${esc(s.displayName)} (${esc(s.staffId)}) is deleted: face numbers, photo and enrollment pictures. The tablet forgets it within about 15 seconds.</p>
+        <p><b>Punches, duties and bills stay as they are.</b> To punch on the tablet again, this person must be enrolled again.</p>
+        <div class="form">${field('reason', 'Reason', { type: 'textarea', required: true, wide: true, hint: 'For example: wrong person was enrolled' })}</div>`,
+      onSubmit: async (form) => {
+        const d = formData(form);
+        if ((d.reason || '').length < 3) { showErrors(form, { reason: 'Enter a reason' }); throw new Error('Please correct the highlighted fields'); }
+        return api('face.remove', { staffId: id, reason: d.reason });
+      }
+    });
+    if (r) { toast('Face removed'); reload(); }
+  };
+  if (bal) bal.onclick = async () => {
+    const r = await dialog({
+      title: 'Allow look-alike · ' + s.displayName, submitLabel: 'Allow both',
+      body: `<p>Only for two people whose faces match clearly, for example twins. The tablet refuses the second one until it is allowed here. Check with your own eyes that they are two people.</p>
+        <div class="form">${field('otherId', 'Employee ID of the other person', { required: true })}${field('reason', 'Reason', { type: 'textarea', required: true, wide: true })}</div>`,
+      onSubmit: async (form) => {
+        const d = formData(form);
+        if ((d.reason || '').length < 3) { showErrors(form, { reason: 'Enter a reason' }); throw new Error('Please correct the highlighted fields'); }
+        return api('face.allowPair', { staffId: id, otherId: d.otherId, reason: d.reason });
+      }
+    });
+    if (r) { toast('Allowed. ' + s.displayName + ' and ' + r.other + ' can both be enrolled now'); reload(); }
+  };
   const be = $('#bEdit');
   if (be) be.onclick = async () => {
     const r = await dialog({
