@@ -1,4 +1,4 @@
-/* Kiosk 3.3: the menu behind the kiosk PIN — enrollment station, camera check, restart.
+/* Kiosk 3.4: the menu behind the kiosk PIN — enrollment station, camera check, restart.
  * Everything here works from data on the tablet; nothing on these screens waits for the server. */
 const L = window.KioskLogic;
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -117,18 +117,30 @@ export function createStation(k) {
   }
 
   // ---------- after the 5 pictures ----------
-  /** The Ops manager compares the photo with the name. Nothing is saved before "Save". */
+  /**
+   * The Ops manager compares the photo with the name. Nothing is saved before "save".
+   * Three cases: normal; e.doubts = a little like somebody else (compare two photos, then save); e.same = clearly somebody else's face (not saved).
+   */
   function review() {
     const e = S.enroll; if (!e) return close();
     e.phase = 'review';
-    const q = e.req, dup = e.dupe && S.byId[e.dupe.staffId];
-    screen('review', `<div class="k-review${dup ? ' bad' : ''}"><div class="k-photo big"><img src="${esc(e.thumb)}" alt=""></div><div>
-      ${dup ? `<h2>This face is already enrolled</h2><div class="k-name">${esc(dup.name)}</div><div class="k-meta">${esc(dup.staffId)} · ${esc(dup.dept)}</div><div class="k-dup"><div class="k-photo sm">${k.photoOf(dup.staffId)}</div><p>You chose <b>${esc(q.name)}</b> (${esc(q.staffId)}). Check who is standing in front of the tablet.</p></div>`
-        : `<h2>Is this the right person?</h2><div class="k-name">${esc(q.name)}</div><div class="k-meta">${esc(q.staffId)}${q.dept ? ' · ' + esc(q.dept) : ''}${q.mode === 'sample' ? ' · more pictures' : ''}</div>`}
-      <div class="k-btns">${dup ? '' : '<button class="kb main xl" id="sv">Yes, save</button>'}<button class="kb" id="ag">Take again</button><button class="kb" id="ca">${q.source === 'console' ? 'Cancel' : 'Back to list'}</button></div></div></div>`);
+    const q = e.req, x = e.same || e.doubts[0], o = x && S.byId[x.staffId], back = q.source === 'console' ? 'Cancel' : 'Back to list';
+    if (!o) {
+      screen('review', `<div class="k-review"><div class="k-photo big"><img src="${esc(e.thumb)}" alt=""></div><div>
+        <h2>Is this the right person?</h2><div class="k-name">${esc(q.name)}</div><div class="k-meta">${esc(q.staffId)}${q.dept ? ' · ' + esc(q.dept) : ''}${q.mode === 'sample' ? ' · more pictures' : ''}</div>
+        <div class="k-btns"><button class="kb main xl" id="sv">Yes, save</button><button class="kb" id="ag">Take again</button><button class="kb" id="ca">${back}</button></div></div></div>`);
+    } else {
+      const more = e.same ? [] : e.doubts.slice(1, 3).map((d) => S.byId[d.staffId]).filter(Boolean);
+      const card = (photo, small, name, id) => `<figure><div class="k-photo cmp">${photo}</div><figcaption><small>${small}</small><b>${esc(name)}</b><span>${esc(id)}</span></figcaption></figure>`;
+      screen('review', `<div class="k-compare${e.same ? ' bad' : ''}"><h2>${e.same ? 'This face is already enrolled' : 'Compare the two photos'}</h2>
+        <div class="k-pair">${card(`<img src="${esc(e.thumb)}" alt="">`, 'In front of the tablet now', q.name, q.staffId)}${card(k.photoOf(o.staffId), 'Already enrolled', o.name, o.staffId)}${more.map((m) => card(k.photoOf(m.staffId), 'Already enrolled', m.name, m.staffId)).join('')}</div>
+        <p>${e.same ? `${x.clear} of ${x.of} pictures match ${esc(o.name)} clearly, so this is not saved. Check who is standing here. If they really are two people (for example twins), the Admin can allow it in the console: Staff, ${esc(q.name)}, "Allow look-alike".`
+          : 'The faces are a little alike. Look at the person, not only at the photo.'}</p>
+        <div class="k-btns">${e.same ? '' : '<button class="kb main xl" id="sv">Different person, save</button>'}<button class="kb" id="ag">Take again</button><button class="kb" id="ca">${e.same ? back : 'Same person, do not save'}</button></div></div>`);
+    }
     on('#sv', async () => { $('#sv').disabled = true; await k.saveEnroll(e); saved(q); });
     on('#ag', () => k.beginEnroll(q));
-    on('#ca', () => { S.enroll = null; if (q.source === 'console') { k.failConsole(q, dup ? 'This face is already enrolled as ' + dup.staffId : 'Cancelled on the tablet'); close(); } else list(); });
+    on('#ca', () => { S.enroll = null; if (q.source === 'console') { k.failConsole(q, o ? 'This face is already enrolled as ' + o.staffId : 'Cancelled on the tablet'); close(); } else list(); });
   }
   function saved(q) {
     S.enroll = null;

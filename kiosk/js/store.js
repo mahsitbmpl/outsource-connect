@@ -52,7 +52,7 @@ export const queue = {
   /** How many wait: {main: punches and enrollments, photos, enroll} */
   counts: () => tx('queue', 'readonly', (s) => new Promise((resolve, reject) => {
     const n = { main: 0, photos: 0, enroll: 0 }, c = s.openCursor();
-    c.onsuccess = () => { const x = c.result; if (!x) return resolve(n); const k = x.value.kind; if (k === 'photo' || k === 'unrec') n.photos++; else n.main++; if (k === 'enroll') n.enroll++; x.continue(); };
+    c.onsuccess = () => { const x = c.result; if (!x) return resolve(n); const k = x.value.kind; if (k === 'photo' || k === 'unrec' || k === 'pics') n.photos++; else n.main++; if (k === 'enroll') n.enroll++; x.continue(); };
     c.onerror = () => reject(c.error);
   }))
 };

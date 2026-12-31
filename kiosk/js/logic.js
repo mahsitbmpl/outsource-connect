@@ -33,6 +33,18 @@ var KioskLogic = (function () {
   }
 
   /**
+   * v6.4: two enrolled people too alike to decide between. Returns [idA, idB] when the tablet should ask "Who are you?", else null.
+   * m: result of bestMatch; known: is this pair already known as look-alikes (then ask earlier, before a wrong name is possible)?
+   * A face that is only just inside the limit may be a stranger: no names are offered, the normal "try again" follows.
+   */
+  function lookAlikes(m, known, threshold, margin, gap) {
+    if (!m || !m.secondId || m.distance == null || m.distance >= threshold) return null;
+    var diff = m.secondDistance - m.distance;
+    if (known ? diff < 2 * margin && m.secondDistance < threshold + margin : diff < margin && m.distance <= threshold - gap / 2) return [m.staffId, m.secondId];
+    return null;
+  }
+
+  /**
    * Same person must win `need` of the last `of` recognitions before a punch is made.
    * v3.2: a very clear match (`strong`) is accepted on the first look.
    */
@@ -241,7 +253,7 @@ var KioskLogic = (function () {
   }
 
   return {
-    dist: dist, bestMatch: bestMatch, Consensus: Consensus, isStrong: isStrong, decideType: decideType, ear: ear, pose: pose, Liveness: Liveness,
+    dist: dist, bestMatch: bestMatch, lookAlikes: lookAlikes, Consensus: Consensus, isStrong: isStrong, decideType: decideType, ear: ear, pose: pose, Liveness: Liveness,
     toGrey: toGrey, brightness: brightness, sharpness: sharpness, enrollProblem: enrollProblem, samplesConsistent: samplesConsistent, Capture: Capture, Hold: Hold, checkPin: checkPin,
     uuid: uuid, round4: round4, packDescriptor: packDescriptor, parseSetupCode: parseSetupCode, elapsedText: elapsedText
   };

@@ -82,7 +82,7 @@ function makeEnv(opts) {
   const makeFile = (blob, parent, fixedId) => {
     const id = fixedId || 'FILE' + (fileObjs.size + 1);
     const f = { id, name: blob && blob.getName ? blob.getName() : String((blob && blob.name) || id), blob, trashed: false, parent,
-      getId: () => id, getName: () => f.name, getUrl: () => 'https://drive.google.com/file/d/' + id, getBlob: () => f.blob, setTrashed: (v) => { f.trashed = !!v; },
+      created: Date.now(), getDateCreated: () => new Date(f.created), getId: () => id, getName: () => f.name, getUrl: () => 'https://drive.google.com/file/d/' + id, getBlob: () => f.blob, setTrashed: (v) => { f.trashed = !!v; },
       makeCopy: (name, folder) => { const c = makeFile(Object.assign({}, f.blob, { getName: () => name, name }), folder); c.name = name; if (folder) folder.fileIds.push(c.id); return c; },
       moveTo: (folder) => { f.parent = folder; folder.fileIds.push(id); return f; },
       sharing: 'PRIVATE', getSharingAccess: () => f.sharing, getSharingPermission: () => 'EDIT', getEditors: () => [{ getEmail: () => 'owner@example.com' }], getViewers: () => [] };

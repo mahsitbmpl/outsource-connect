@@ -5,7 +5,7 @@ import * as cam from './face.js';
 import { createStation } from './station.js';
 
 const L = window.KioskLogic, OSC = window.OSC;
-const VERSION = '3.3.0';
+const VERSION = '3.4.0';
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,7 +23,8 @@ const TXT = {
   unclear: ['Face not clear', 'चेहरा साफ़ नहीं'], onlyOne: ['Only one person, please', 'कृपया एक ही व्यक्ति'],
   changed: ['Face changed: starting again', 'चेहरा बदला: फिर से शुरू'], goOn: ['Good, keep looking', 'ठीक है, देखते रहें'],
   enrolled: ['Face enrolled', 'चेहरा दर्ज हो गया'], notCounted: ['This is not attendance. Punch later.', 'यह उपस्थिति नहीं है'],
-  stepAway: ['Done. Please step away', 'हो गया। कृपया हट जाएँ']
+  stepAway: ['Done. Please step away', 'हो गया। कृपया हट जाएँ'],
+  whoAreYou: ['Who are you? Tap your name', 'आप कौन हैं? अपना नाम दबाएँ'], notMe: ['Not me', 'मैं नहीं हूँ']
 };
 const t2 = (k) => `<span>${esc(TXT[k][0])}</span><span class="hi">${esc(TXT[k][1])}</span>`;
 const LIMITS = { minFaceRatio: 0.2, maxFaceRatio: 0.65, maxYaw: 0.14, maxRoll: 12, minBright: 55, maxBright: 215, minSharp: 25, minScore: 0.75 };
@@ -34,6 +35,7 @@ const S = {
   mode: 'loading', people: [], byId: {}, gallery: [], last: {}, config: null, facesVersion: null, enroll: null,
   // v6.3: what the server sent (roster, faces, thumbs), enrollments saved here and not yet on the server (local), refused ones (failed)
   v3: false, roster: [], faces: {}, thumbs: {}, local: {}, failed: {}, doneReq: {}, station: false, hold: L.Hold(5000), gen: 0, resultAt: 0, resultWho: '',
+  alike: {}, twins: null, // v3.4: pairs of people with very similar faces (from the server), and the pair being looked at now
   live: L.Liveness(), consensus: L.Consensus(2, 3), presenceAt: 0, lostAt: 0, unknown: 0, lastUnrecAt: 0, cooldown: {},
   resultUntil: 0, camFails: 0, audio: null, wake: null, backend: '', lastPunchAt: '',
   // self-repair (v3.1): the loop and the camera are watched; the app restarts itself quietly when needed
@@ -163,7 +165,7 @@ function rebuild() {
 }
 function applySync(d, startedAt) {
   if (!d.roster) d = fromOld(d);
-  S.v3 = d.v3 !== false; S.config = d.config; S.facesVersion = d.facesVersion;
+  S.alike = d.alike || {}; S.v3 = d.v3 !== false; S.config = d.config; S.facesVersion = d.facesVersion;
   const old = S.faces; S.roster = d.roster; S.faces = {};
   d.roster.forEach((r) => {
     const f = d.faces[r.i] || (old[r.i] && old[r.i].v === r.v ? old[r.i] : null); // only changed faces are sent
@@ -171,7 +173,7 @@ function applySync(d, startedAt) {
     const mine = S.last[r.i];
     if (r.l && (!mine || r.l[1] >= mine.at)) S.last[r.i] = { type: r.l[0], at: r.l[1] };
     const loc = S.local[r.i];
-    if (loc && loc.status === 'done' && S.faces[r.i] && startedAt > loc.doneAt) { // the server has it now
+    if (loc && loc.status === 'done' && startedAt > loc.doneAt) { // the server has it now (or it was removed in the console: then it goes here too)
       if (loc.thumb && r.t) { S.thumbs[r.i] = { t: r.t, thumb: loc.thumb }; kv.set('thumbs', S.thumbs); }
       delete S.local[r.i]; kv.set('local', S.local);
     }
@@ -187,7 +189,7 @@ async function doSync() {
   const have = {}; Object.keys(S.faces).forEach((id) => { have[id] = S.faces[id].v; });
   const t = performance.now(), d = await net.call('kiosk.sync', { v3: true, have }, 60000);
   applySync(d, t);
-  await kv.set('srv', { v3: S.v3, config: S.config, facesVersion: S.facesVersion, roster: S.roster, faces: S.faces }); await kv.set('last', S.last);
+  await kv.set('srv', { v3: S.v3, config: S.config, facesVersion: S.facesVersion, roster: S.roster, faces: S.faces, alike: S.alike }); await kv.set('last', S.last);
   loadThumbs();
   return d;
 }
@@ -214,7 +216,7 @@ function handleNetError(e) {
 }
 
 // ---------- recognition loop ----------
-function resetPresence() { S.live.reset(); S.consensus.reset(); S.unknown = 0; S.who = null; S.presenceAt = performance.now(); }
+function resetPresence() { S.live.reset(); S.consensus.reset(); S.unknown = 0; S.who = null; S.twins = null; S.presenceAt = performance.now(); }
 
 /*
  * One round of the face loop (v3.2, faster):
@@ -254,6 +256,8 @@ async function tick() {
     const desc = await cam.describe(f);
     if (g !== S.gen) return;
     const m = L.bestMatch(desc, S.gallery, thr, margin);
+    const two = L.lookAlikes(m, S.alike[OSC.pairKey(m.staffId || '', m.secondId || '')], thr, margin, cfg.strongGap || 0.08);
+    if (two) return askWho(two, m, f);
     if (m.ok && S.hold.check(m.staffId, performance.now())) { showScan('stepAway'); return; } // just enrolled: no punch by accident
     const pr = $('#prompt'); if (pr && pr.dataset.k === 'stepAway') showScan('look');
     if (m.ok && (S.cooldown[m.staffId] || 0) > performance.now()) return; // just punched: ignore quietly
@@ -280,6 +284,25 @@ async function tick() {
   }
   return punch(S.who.staffId, m, f);
 }
+/** v3.4: two people too alike (brothers, similar looks). After 3 such looks the tablet asks, instead of guessing or refusing. */
+function askWho(two, m, f) {
+  const now = performance.now(), cfg = S.config || {}, key = OSC.pairKey(two[0], two[1]);
+  if (two.some((id) => S.hold.check(id, now))) return showScan('stepAway');
+  if (two.some((id) => (S.cooldown[id] || 0) > now)) return; // one of them has just punched
+  S.consensus.push(null, false);
+  if (!S.twins || S.twins.key !== key) S.twins = { key, n: 0 };
+  if (++S.twins.n < 3) return;
+  if (cfg.liveness && !S.live.passed()) return showScan('blink');
+  const photo = cam.thumbnail(f, 240, 0.8, 0.6), live = S.live.passed();
+  setMode('who');
+  app().innerHTML = `<div class="k-screen k-who">${topBar()}<h1>${t2('whoAreYou')}</h1><div class="k-two">${two.slice().sort().map((id) => { const p = S.byId[id]; return `<button data-w="${esc(id)}">${photoBox(id, 'mid')}<b>${esc(p.name)}</b><span>${esc(id)} · ${esc(p.dept)}</span></button>`; }).join('')}</div>
+    <footer class="k-foot"><button class="kb" id="nm">${t2('notMe')}</button><span></span></footer></div>`;
+  const g = S.gen, mine = () => S.mode === 'who' && S.gen === g;
+  document.querySelectorAll('[data-w]').forEach((b) => { b.onclick = () => { if (mine()) { const id = b.dataset.w, other = two.find((x) => x !== id);
+    punch(id, { staffId: id, distance: id === m.staffId ? m.distance : m.secondDistance }, f, { picked: [other], photo, live }); S.cooldown[other] = performance.now() + 15000; } }; });
+  $('#nm').onclick = () => { if (mine()) { resetPresence(); notRecognised(m, photo); } };
+  setTimeout(() => { if (mine()) { resetPresence(); showIdle(); } }, 12000); // nobody tapped
+}
 /** While a result is shown: the next person in the queue is served at once instead of looking at somebody else's screen. */
 async function nextPerson(g) {
   if (!S.resultWho || performance.now() - S.resultAt < 1200 || !S.gallery.length) return;
@@ -290,12 +313,14 @@ async function nextPerson(g) {
   resetPresence(); showScan('look');
 }
 
-async function punch(staffId, m, face) {
-  const p = S.byId[staffId], cfg = S.config;
+async function punch(staffId, m, face, chosen) {
+  const p = S.byId[staffId], cfg = S.config, live = S.live.passed();
+  if (!p) return showIdle(); // removed in the console a moment ago
   const now = Math.round(net.serverNow());
   const d = L.decideType(S.last[staffId], now, cfg.dupWindowMin, cfg.newInAfterHours);
   const took = performance.now() - S.presenceAt; // face seen -> punch, for the Tablet page
-  S.diag.lastPunchMs = Math.round(took); S.diag.punches++; S.diag.punchMs = Math.round(S.diag.punchMs ? S.diag.punchMs * 0.8 + took * 0.2 : took);
+  S.diag.punches++;
+  if (!chosen) { S.diag.lastPunchMs = Math.round(took); S.diag.punchMs = Math.round(S.diag.punchMs ? S.diag.punchMs * 0.8 + took * 0.2 : took); }
   S.cooldown[staffId] = performance.now() + 15000;
   resetPresence();
   const timeOf = (ms) => { const x = new Date(ms + 19800000); return OSC.fmtTime12(x.getUTCHours(), x.getUTCMinutes()); };
@@ -304,10 +329,11 @@ async function punch(staffId, m, face) {
     showResult('DUP', { staffId, name: p.name, status: t2('dup'), meta: `${staffId} · ${d.last.type} was recorded`, time: timeOf(d.last.at), sub: t2('noNeed'), foot: t2('dup') });
     return;
   }
-  const rec = { punchId: L.uuid(), staffId, type: d.kind, at: now, deviceTime: Date.now(), distance: m.distance, liveness: S.live.passed() || (cfg.liveness ? 'none' : 'off'),
+  const rec = { punchId: L.uuid(), staffId, type: d.kind, at: now, deviceTime: Date.now(), distance: m.distance, liveness: (chosen ? chosen.live : live) || (cfg.liveness ? 'none' : 'off'),
     offline: !navigator.onLine };
+  if (chosen) rec.picked = chosen.picked; // the server marks this punch, so that somebody can compare the photo
   // v3.3: the punch goes alone (tiny, instant); its photo (face and shoulders) follows when there is time
-  const photo = cam.thumbnail(face, 240, 0.8, 0.6);
+  const photo = chosen ? chosen.photo : cam.thumbnail(face, 240, 0.8, 0.6);
   if (S.v3) rec.photoLater = true; else rec.photo = photo;
   S.last[staffId] = { type: d.kind, at: now };
   S.lastPunchAt = OSC.nowISTString(now);
@@ -325,19 +351,19 @@ async function punch(staffId, m, face) {
   flushSoon();
 }
 
-function notRecognised(m) {
+function notRecognised(m, photo) {
   showResult('bad', { name: TXT.tryAgain[0], status: t2('notRec'), meta: TXT.stepCloser[0], sub: `<span class="hi">${esc(TXT.tryAgain[1])}</span>`, foot: 'Photo saved for review' });
   const now = Date.now();
   if (now - S.lastUnrecAt < 60000) return; // at most one photo a minute
   S.lastUnrecAt = now;
   const id = L.uuid();
-  queue.add({ id, kind: 'unrec', at: now, payload: { id, at: Math.round(net.serverNow()), photo: cam.snapshot(360, 0.6), bestStaffId: m.staffId || '', bestDistance: m.distance } }).then(flushSoon);
+  queue.add({ id, kind: 'unrec', at: now, payload: { id, at: Math.round(net.serverNow()), photo: photo || cam.snapshot(360, 0.6), bestStaffId: m.staffId || '', bestDistance: m.distance } }).then(flushSoon);
 }
 
 // ---------- enrollment (v3.3: everything happens on the tablet, nothing waits for the server) ----------
 /** req: {staffId, name, dept, mode: 'enroll'|'sample', source: 'station'|'console', reqId?} */
 function beginEnroll(req) {
-  S.enroll = { req, phase: 'capture', cap: L.Capture(5), thumb: '', shots: [], startedAt: performance.now(), lastShot: 0, hint: '', hintAt: 0, dupe: null };
+  S.enroll = { req, phase: 'capture', cap: L.Capture(5), thumb: '', shots: [], startedAt: performance.now(), lastShot: 0, hint: '', hintAt: 0, same: null, doubts: [] };
   if (req.source === 'console' && !req.told) { req.told = true; net.call('kiosk.enrollStart', { reqId: req.reqId }).catch(() => {}); }
   setMode('enroll');
   app().innerHTML = `<div class="k-screen k-enroll">${topBar('Enrollment')}
@@ -369,25 +395,27 @@ async function enrollTick(g) {
   if (problem) return enrollHint(problem);
   if (now - e.lastShot < 220) return;
   e.lastShot = now;
-  const thumb = cam.thumbnail(f, 160); // the photo and the face numbers come from the same moment
+  const thumb = cam.thumbnail(f, 160), pic = cam.thumbnail(f, 240, 0.35, 0.82); // the photos and the face numbers come from the same moment
   const desc = L.packDescriptor(await cam.describe(f));
   if (g !== S.gen || S.enroll !== e) return;
-  const shot = { desc, sharp: q.sharpness, thumb, q: { b: Math.round(q.brightness), s: Math.round(q.sharpness), w: L.round4(q.faceWidthRatio) } };
+  const shot = { desc, sharp: q.sharpness, thumb, pic, q: { b: Math.round(q.brightness), s: Math.round(q.sharpness), w: L.round4(q.faceWidthRatio) } };
   const r = e.cap.add(shot);
   if (r === 'changed') { e.shots = [shot]; return enrollHint('changed', true); }
   e.shots.push(shot);
   enrollHint('goOn');
   if (r !== 'full') return;
   e.thumb = e.shots[e.cap.best()].thumb;
-  // already enrolled under another name? (checked again by the server)
-  const others = S.gallery.filter((x) => x.staffId !== e.req.staffId);
-  e.dupe = others.length ? e.cap.samples().map((d) => L.bestMatch(d, others, cfg.threshold || 0.45, 0)).filter((m) => m.ok).sort((a, b) => a.distance - b.distance)[0] || null : null;
+  // already enrolled under another name? Same rule as on the server (OSC.faceCompare): most pictures must match clearly.
+  const found = OSC.faceCompare(e.cap.samples(), S.gallery.filter((x) => x.staffId !== e.req.staffId), cfg.threshold || 0.45, cfg.strongGap || 0.08);
+  e.same = found.find((x) => x.level === 'same' && S.alike[OSC.pairKey(e.req.staffId, x.staffId)] !== 2) || null;
+  e.doubts = found.filter((x) => x !== e.same).slice(0, 3);
   station.review();
 }
 /** "Yes, save": active on this tablet at once, uploaded in the background. */
 async function saveEnroll(e) {
   const q = e.req, id = L.uuid(), samples = e.cap.samples(), at = Math.round(net.serverNow());
   const rec = { id, staffId: q.staffId, mode: q.mode, descriptors: samples, thumb: e.thumb, quality: e.shots.map((x) => x.q), at };
+  if (e.doubts.length) { rec.confirmed = e.doubts.map((x) => x.staffId); rec.confirmed.forEach((x) => { const k = OSC.pairKey(q.staffId, x); S.alike[k] = S.alike[k] || 1; }); }
   if (q.reqId) { rec.reqId = q.reqId; S.doneReq[q.reqId] = 1; }
   const cur = q.mode === 'sample' ? ((S.local[q.staffId] || S.faces[q.staffId] || {}).d || []) : [];
   S.local[q.staffId] = { id, d: cur.concat(samples), thumb: e.thumb, status: 'waiting' };
@@ -397,6 +425,13 @@ async function saveEnroll(e) {
   await queue.add({ id, kind: 'enroll', at, payload: rec });
   await kv.set('local', S.local); kv.set('failed', S.failed);
   flushSoon();
+  // the 5 pictures follow later, like punch photos: kept so that another face model can be used one day without calling staff again
+  joinPics(e.shots.map((x) => x.pic)).then((photo) => queue.add({ id: 'pc-' + id, kind: 'pics', at, payload: { id, reqId: q.reqId, photo } })).catch(() => {});
+}
+async function joinPics(list) {
+  const c = document.createElement('canvas'), s = 240; c.width = s * list.length; c.height = s;
+  for (let i = 0; i < list.length; i++) { const im = new Image(); im.src = list[i]; await im.decode(); c.getContext('2d').drawImage(im, i * s, 0, s, s); }
+  return c.toDataURL('image/jpeg', 0.82);
 }
 /** The server's answer to an enrollment. */
 async function onEnroll(item, res) {

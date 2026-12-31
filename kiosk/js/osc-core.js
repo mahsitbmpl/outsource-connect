@@ -275,8 +275,37 @@ var OSC = (function () {
   }
   function isUsername(s) { return /^[a-z][a-z0-9._]{3,29}$/.test(s); }
 
+  /**
+   * v6.4: does a newly taken face belong to somebody already enrolled? Same rule on the tablet and on the server.
+   * samples: the 5 new pictures; people: [{staffId, descriptors}] without the person being enrolled.
+   * For each new picture the closest saved picture of a person counts.
+   *   'same'  = most pictures (3 of 5) match clearly (inside the limit by `gap`): very probably the same person
+   *   'doubt' = 1 clear or 2 weak matches: a human compares the two photos
+   * One weak match alone means nothing: with 60 people about 1,500 pairs are compared, so chance matches happen.
+   * Returns [{staffId, level, clear, close, of, distance}], most serious first.
+   */
+  function faceCompare(samples, people, limit, gap) {
+    if (!(gap > 0)) gap = 0.08;
+    var out = [], need = Math.ceil(samples.length * 0.6);
+    people.forEach(function (p) {
+      var clear = 0, close = 0, best = 9;
+      samples.forEach(function (a) {
+        var m = 9;
+        p.descriptors.forEach(function (b) { var s = 0; for (var i = 0; i < a.length; i++) { var d = a[i] - b[i]; s += d * d; } s = Math.sqrt(s); if (s < m) m = s; });
+        if (m <= limit - gap) clear++;
+        if (m < limit) close++;
+        if (m < best) best = m;
+      });
+      var level = clear >= need ? 'same' : clear >= 1 || close >= 2 ? 'doubt' : '';
+      if (level) out.push({ staffId: p.staffId, level: level, clear: clear, close: close, of: samples.length, distance: Math.round(best * 1000) / 1000 });
+    });
+    return out.sort(function (x, y) { return x.level !== y.level ? (x.level === 'same' ? -1 : 1) : x.distance - y.distance; });
+  }
+  /** One name for a pair of people, whichever comes first. */
+  function pairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+
   return {
-    MONTHS: MONTHS, pad: pad, isISODate: isISODate, daysInMonth: daysInMonth, todayIST: todayIST,
+    faceCompare: faceCompare, pairKey: pairKey, MONTHS: MONTHS, pad: pad, isISODate: isISODate, daysInMonth: daysInMonth, todayIST: todayIST,
     nowISTString: nowISTString, addDays: addDays, monthOf: monthOf, parseDate: parseDate, ageOn: ageOn,
     fmtDate: fmtDate, fmtMonth: fmtMonth, fmtTime12: fmtTime12, fmtDateTime: fmtDateTime,
     groupIN: groupIN, fmtINR: fmtINR, fmtHours: fmtHours,

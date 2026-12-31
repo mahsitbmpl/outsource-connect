@@ -111,9 +111,9 @@ export async function flushPhotos(mayGo) {
     while (!mayGo || mayGo()) {
       const main = await queue.some(['punch', 'enroll'], 1);
       if (main.length) break;
-      const items = await queue.some(['photo', 'unrec'], 3);
+      const items = await queue.some(['photo', 'unrec', 'pics'], 3);
       if (!items.length) break;
-      const photos = items.filter((x) => x.kind === 'photo'), other = items.find((x) => x.kind === 'unrec');
+      const photos = items.filter((x) => x.kind === 'photo'), other = items.find((x) => x.kind !== 'photo');
       if (photos.length) {
         const r = await call('kiosk.photos', { photos: photos.map((x) => x.payload) }, 60000);
         const done = photos.filter((x) => r.done.indexOf(x.payload.punchId) >= 0).map((x) => x.id);
@@ -123,7 +123,7 @@ export async function flushPhotos(mayGo) {
         await queue.bump(rest.filter((x) => x.tries < 20).map((x) => x.id));
         if (!done.length) break;
       } else {
-        try { await call('kiosk.unrecognised', other.payload, 60000); } catch (e) { if (later(e)) throw e; }
+        try { await call(other.kind === 'pics' ? 'kiosk.enrollPics' : 'kiosk.unrecognised', other.payload, 60000); } catch (e) { if (later(e)) throw e; }
         await queue.remove([other.id]);
       }
       await new Promise((r) => setTimeout(r, 400));
